@@ -14,6 +14,10 @@ enum SessionChecks {
         registry.add("session.timeout-timer") { try await checkTimeoutTimer() }
         registry.add("session.trust-tracker") { try checkTrustTracker() }
         registry.add("session.monitors-reinstall-on-grant") { try await checkMonitorsReinstall() }
+        registry.add("session.typed-input-machine") { try checkTypedInputMachine() }
+        registry.add("session.typed-input-recorded") { try checkTypedInputRecorded() }
+        registry.add("session.typed-input-monitor") { try await checkTypedInputMonitor() }
+        registry.add("session.typed-input-retry") { try await checkTypedInputRetry() }
     }
 
     // MARK: Accessibility grant (#34)
@@ -425,6 +429,210 @@ enum SessionChecks {
         try expect(!fired.value, "stopped session should not time out")
     }
 
+    // MARK: Typed input (#27)
+
+    private static func checkTypedInputMachine() throws {
+        var machine = TypedInputMachine()
+        try expect(machine.text.isEmpty, "starts empty")
+        try expect(
+            machine.handle(.keyDown(4, characters: "h")) == .partial("h"),
+            "a letter composes"
+        )
+        try expect(machine.text == "h", "text after h")
+        try expect(machine.handle(.keyUp(4)) == .consume, "the key up is swallowed too")
+        try expect(machine.handle(.keyUp(4)) == .pass, "a second key up passes")
+
+        try expect(
+            machine.handle(.keyDown(0, characters: "O", modifiers: .shift)) == .partial("hO"),
+            "shift types a capital"
+        )
+        _ = machine.handle(.keyUp(0))
+        try expect(
+            machine.handle(.keyDown(49, characters: " ")) == .partial("hO "),
+            "space is typed"
+        )
+        _ = machine.handle(.keyUp(49))
+
+        // Delete edits the composition, and an empty composition swallows it
+        // rather than deleting in the frontmost app.
+        try expect(machine.handle(.keyDown(51, characters: "\u{7F}")) == .partial("hO"), "delete removes one character")
+        _ = machine.handle(.keyUp(51))
+        try expect(machine.handle(.keyDown(51, characters: "\u{7F}")) == .partial("h"), "delete again")
+        _ = machine.handle(.keyUp(51))
+        try expect(machine.handle(.keyDown(51, characters: "\u{7F}")) == .partial(""), "delete to empty")
+        _ = machine.handle(.keyUp(51))
+        try expect(machine.handle(.keyDown(51, characters: "\u{7F}")) == .consume, "delete on empty is swallowed")
+        try expect(machine.text.isEmpty, "delete on empty keeps text empty")
+
+        // Delete removes one grapheme, not one UTF-16 unit.
+        try expect(machine.handle(.keyDown(0, characters: "a")) == .partial("a"), "a")
+        _ = machine.handle(.keyUp(0))
+        try expect(machine.handle(.keyDown(0, characters: "😀")) == .partial("a😀"), "emoji")
+        _ = machine.handle(.keyUp(0))
+        try expect(machine.handle(.keyDown(51, characters: "\u{7F}")) == .partial("a"), "delete removes the whole emoji")
+        _ = machine.handle(.keyUp(51))
+
+        // Return sends the turned text and clears the composition.
+        try expect(
+            machine.handle(.keyDown(TypedKeyCode.returnKey, characters: "\r")) == .send("a"),
+            "return sends"
+        )
+        try expect(machine.text.isEmpty, "sending clears the composition")
+        try expect(machine.handle(.keyUp(TypedKeyCode.returnKey)) == .consume, "return key up is swallowed")
+        try expect(
+            machine.handle(.keyDown(TypedKeyCode.returnKey, characters: "\r")) == .consume,
+            "return on empty sends nothing"
+        )
+        _ = machine.handle(.keyUp(TypedKeyCode.returnKey))
+
+        // A held Return sends once; repeats are swallowed silently.
+        _ = machine.handle(.keyDown(4, characters: "a"))
+        _ = machine.handle(.keyUp(4))
+        try expect(
+            machine.handle(.keyDown(TypedKeyCode.returnKey, characters: "\r")) == .send("a"),
+            "first return sends"
+        )
+        try expect(
+            machine.handle(.keyDown(TypedKeyCode.returnKey, characters: "\r", isRepeat: true)) == .consume,
+            "repeated return does not send twice"
+        )
+        _ = machine.handle(.keyUp(TypedKeyCode.returnKey))
+
+        // Shortcuts, Escape and navigation keys belong to the app.
+        for event in [
+            TypedKeyEvent.keyDown(0, characters: "c", modifiers: .command),
+            TypedKeyEvent.keyDown(0, characters: "c", modifiers: .control),
+            TypedKeyEvent.keyDown(123, characters: "", modifiers: .function),
+            TypedKeyEvent.keyDown(TypedKeyCode.escape, characters: "\u{1B}"),
+            TypedKeyEvent.keyDown(TypedKeyCode.tab, characters: "\t"),
+            TypedKeyEvent.keyDown(126, characters: ""),
+        ] {
+            try expect(machine.handle(event) == .pass, "\(event.kind) should pass to the app")
+        }
+        try expect(machine.text.isEmpty, "passed keys do not compose")
+
+        // Option can produce a printable character on many layouts.
+        try expect(
+            machine.handle(.keyDown(18, characters: "1", modifiers: .option)) == .partial("1"),
+            "an option character is typed"
+        )
+        _ = machine.handle(.keyUp(18))
+
+        // A key that passed keeps passing its key up.
+        try expect(machine.handle(.keyUp(0)) == .pass, "key up for a passed key passes")
+
+        machine.reset()
+        try expect(machine.text.isEmpty, "reset clears text")
+        try expect(machine.handle(.keyUp(18)) == .pass, "reset clears swallowed keys")
+    }
+
+    /// A recorded typing sequence: "hi O", delete, "k", Return. The actions
+    /// show partials while composing and a single final on send.
+    private static func checkTypedInputRecorded() throws {
+        let events: [TypedKeyEvent] = [
+            .keyDown(4, characters: "h"), .keyUp(4),
+            .keyDown(34, characters: "i"), .keyUp(34),
+            .keyDown(49, characters: " "), .keyUp(49),
+            .keyDown(31, characters: "o"), .keyUp(31),
+            .keyDown(51, characters: "\u{7F}"), .keyUp(51),
+            .keyDown(40, characters: "k"), .keyUp(40),
+            .keyDown(TypedKeyCode.returnKey, characters: "\r"), .keyUp(TypedKeyCode.returnKey),
+        ]
+        var machine = TypedInputMachine()
+        let actions = events.map { machine.handle($0) }
+        let expected: [TypedInputAction] = [
+            .partial("h"), .consume,
+            .partial("hi"), .consume,
+            .partial("hi "), .consume,
+            .partial("hi o"), .consume,
+            .partial("hi "), .consume,
+            .partial("hi k"), .consume,
+            .send("hi k"), .consume,
+        ]
+        try expect(actions == expected, "recorded typing actions were \(actions)")
+        try expect(machine.text.isEmpty, "recorded typing sends and clears")
+    }
+
+    private static func checkTypedInputMonitor() async throws {
+        let tap = FakeTypedKeyTap()
+        let monitor = TypedInputMonitor(
+            tap: tap,
+            isTrusted: { true },
+            trustPollInterval: .milliseconds(10)
+        )
+        let partials = StringLog()
+        let finals = StringLog()
+        monitor.onPartial = { partials.append($0) }
+        monitor.onFinal = { finals.append($0) }
+
+        monitor.start()
+        try expect(tap.isInstalled, "starting a session installs the tap")
+        try expect(tap.installs == 1, "one install, got \(tap.installs)")
+
+        try expect(tap.send(.keyDown(4, characters: "h")), "typing is swallowed")
+        try expect(tap.send(.keyUp(4)), "key up is swallowed")
+        try expect(tap.send(.keyDown(34, characters: "i")), "typing is swallowed")
+        try expect(!tap.send(.keyDown(TypedKeyCode.escape, characters: "\u{1B}")), "Escape passes to the app")
+        try expect(tap.send(.keyDown(TypedKeyCode.returnKey, characters: "\r")), "Return is swallowed")
+        try expect(!tap.send(.keyDown(0, characters: "v", modifiers: .command)), "Command shortcuts pass")
+        try await waitUntil("typed partials did not arrive") {
+            partials.values == ["h", "hi"]
+        }
+        try await waitUntil("typed final did not arrive") {
+            finals.values == ["hi"]
+        }
+
+        // A new session starts from an empty composition.
+        monitor.start()
+        try expect(tap.installs == 2, "a new session reinstalls, got \(tap.installs)")
+        try expect(tap.send(.keyDown(16, characters: "y")), "typing in the new session")
+        try await waitUntil("the new composition did not arrive") {
+            partials.values == ["h", "hi", "y"]
+        }
+
+        // Ending the session stops the monitor: later keys pass untouched.
+        monitor.stop()
+        try expect(!tap.isInstalled, "stopping removes the tap")
+        try expect(tap.removes >= 1, "remove was called")
+        try expect(tap.disables >= 1, "disable was called")
+        try expect(!tap.send(.keyDown(4, characters: "h")), "typing after the session passes")
+        try await Task.sleep(for: .milliseconds(60))
+        try expect(partials.values == ["h", "hi", "y"], "no partial after stop")
+        try expect(finals.values == ["hi"], "no final after stop")
+    }
+
+    private static func checkTypedInputRetry() async throws {
+        // Not trusted yet: starting waits until Accessibility is granted.
+        let tap = FakeTypedKeyTap()
+        let trust = TrustValue()
+        let monitor = TypedInputMonitor(
+            tap: tap,
+            isTrusted: { trust.value },
+            trustPollInterval: .milliseconds(10)
+        )
+        monitor.start()
+        try expect(!tap.isInstalled, "no tap without trust")
+        trust.value = true
+        try await waitUntil("the tap was not installed after the grant") { tap.isInstalled }
+        try expect(tap.installs == 1, "installed once, got \(tap.installs)")
+        monitor.stop()
+
+        // Trusted but the tap could not be created yet: retry until it can.
+        let failing = FakeTypedKeyTap()
+        failing.installResult = false
+        let trusted = TypedInputMonitor(
+            tap: failing,
+            isTrusted: { true },
+            trustPollInterval: .milliseconds(10)
+        )
+        trusted.start()
+        try expect(!failing.isInstalled && failing.installs >= 1, "the failed install was tried")
+        failing.installResult = true
+        try await waitUntil("the tap was not retried") { failing.isInstalled }
+        trusted.stop()
+        try expect(!failing.isInstalled, "stopped after the retry")
+    }
+
     private static func waitUntil(
         _ message: String,
         timeout: Duration = .seconds(3),
@@ -475,5 +683,66 @@ private final class FakeKeyMonitors: KeyMonitorInstalling {
 
     func send(_ event: KeyInputEvent) {
         handler?(event)
+    }
+}
+
+@MainActor
+private final class StringLog {
+    private(set) var values: [String] = []
+
+    func append(_ value: String) {
+        values.append(value)
+    }
+}
+
+/// Stands in for the event tap. It runs the same pure machine and reports
+/// whether the key was swallowed, without touching the system.
+@MainActor
+private final class FakeTypedKeyTap: TypedKeyTapping {
+    private(set) var isInstalled = false
+    var installResult = true
+    private(set) var installs = 0
+    private(set) var removes = 0
+    private(set) var disables = 0
+    private var handler: (@Sendable (TypedInputEvent) -> Void)?
+    private var machine = TypedInputMachine()
+
+    func install(_ handler: @escaping @Sendable (TypedInputEvent) -> Void) -> Bool {
+        installs += 1
+        guard installResult else { return false }
+        machine = TypedInputMachine()
+        self.handler = handler
+        isInstalled = true
+        return true
+    }
+
+    func disable() {
+        disables += 1
+        isInstalled = false
+    }
+
+    func remove() {
+        removes += 1
+        isInstalled = false
+        handler = nil
+        machine = TypedInputMachine()
+    }
+
+    /// Sends one key through the fake tap. Returns true when it was swallowed.
+    @discardableResult
+    func send(_ event: TypedKeyEvent) -> Bool {
+        guard isInstalled else { return false }
+        switch machine.handle(event) {
+        case .pass:
+            return false
+        case .consume:
+            return true
+        case .partial(let text):
+            handler?(.partial(text))
+            return true
+        case .send(let text):
+            handler?(.final(text))
+            return true
+        }
     }
 }

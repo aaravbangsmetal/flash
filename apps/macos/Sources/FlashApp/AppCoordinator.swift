@@ -1,3 +1,4 @@
+import AppKit
 import CoreBridge
 import Design
 import Foundation
@@ -61,10 +62,12 @@ public final class AppCoordinator {
     @ObservationIgnored private let notch: any NotchPresenting
     @ObservationIgnored private let overlay: any OverlayPresenting
     @ObservationIgnored private let sessionKeys: any SessionControlling
+    @ObservationIgnored private let typedInput: (any TypedInputMonitoring)?
     @ObservationIgnored private let voice: any InterruptibleVoiceIO
     @ObservationIgnored private let tools: ToolRegistry
     @ObservationIgnored private let brain: any BrainSettingsProviding
     @ObservationIgnored private let permissions: any PermissionService
+    @ObservationIgnored private let reduceMotion: @MainActor () -> Bool
     @ObservationIgnored private var revealTask: Task<Void, Never>?
     @ObservationIgnored private var permissionTask: Task<Void, Never>?
     /// Bumped on every start and stop, so a permission check from an earlier
@@ -73,6 +76,9 @@ public final class AppCoordinator {
     /// Microphone, Speech Recognition and Accessibility were all granted for
     /// this session; until then the mic stays off.
     @ObservationIgnored private var permissionsReady = false
+    /// True from `startSession` until the session stops or the core goes idle,
+    /// so typed text only reaches the core during an active session.
+    @ObservationIgnored private var isSessionOpen = false
     /// A one-line message the notch shows instead of silence, such as a
     /// missing permission. It holds the card until the core moves on.
     @ObservationIgnored private var notice: String?
@@ -93,6 +99,7 @@ public final class AppCoordinator {
             notch: notch,
             overlay: overlay,
             sessionKeys: SessionKeyMonitor(),
+            typedInput: TypedInputMonitor(),
             voice: VoiceController(),
             tools: tools,
             brain: BrainSettings(),
@@ -107,16 +114,22 @@ public final class AppCoordinator {
         notch: any NotchPresenting,
         overlay: any OverlayPresenting,
         sessionKeys: any SessionControlling,
+        typedInput: (any TypedInputMonitoring)? = nil,
         voice: any InterruptibleVoiceIO,
         tools: ToolRegistry,
         brain: any BrainSettingsProviding,
         permissions: any PermissionService,
-        coreFactory: @escaping CoreClientFactory
+        coreFactory: @escaping CoreClientFactory,
+        reduceMotion: @escaping @MainActor () -> Bool = {
+            NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        }
     ) {
         self.notch = notch
         self.overlay = overlay
         self.sessionKeys = sessionKeys
+        self.typedInput = typedInput
         self.voice = voice
+        self.reduceMotion = reduceMotion
         self.tools = tools
         self.brain = brain
         self.permissions = permissions
@@ -148,9 +161,11 @@ public final class AppCoordinator {
         levels = .silent
         sessionGeneration += 1
         permissionsReady = false
+        isSessionOpen = true
         FlashLog.session.info("session start generation=\(self.sessionGeneration, privacy: .public)")
         sessionKeys.sessionDidStart()
         core?.sessionStart()
+        typedInput?.start()
         showCursor()
         permissionTask?.cancel()
         let generation = sessionGeneration
@@ -161,11 +176,13 @@ public final class AppCoordinator {
 
     public func stopSession(_ reason: StopReason) {
         FlashLog.session.info("session stop reason=\(reason.rawValue, privacy: .public)")
+        isSessionOpen = false
         revealTask?.cancel()
         revealTask = nil
         endPermissionCheck()
         isMuted = false
         sessionKeys.sessionDidStop()
+        typedInput?.stop()
         voice.stop()
         voice.interrupt()
         endOfSession()
@@ -180,12 +197,11 @@ public final class AppCoordinator {
     /// Plays the notch's first-launch reveal once, while no session is running.
     public func revealNotch() {
         guard state == .idle, notch.state == .idle else { return }
+        let plan = NotchRevealPlan(reduceMotion: reduceMotion())
         notch.state = .listening
         revealTask?.cancel()
         revealTask = Task { [weak self] in
-            let hold = Tokens.Notch.morphDuration + Tokens.Notch.contentDelay
-                + Tokens.Notch.morphDuration
-            try? await Task.sleep(for: .seconds(hold))
+            try? await Task.sleep(for: .seconds(plan.duration))
             guard !Task.isCancelled, let self, self.state == .idle else { return }
             self.notch.state = .idle
         }
@@ -294,18 +310,19 @@ public final class AppCoordinator {
         sessionKeys.onTimeout = { [weak self] in self?.stopSession(.timeout) }
         voice.onPartial = { [weak self] text in
             guard let self, self.state != .idle else { return }
-            self.sessionKeys.noteSpeech()
-            self.showRequest(text)
-            self.core?.userPartial(text)
+            self.sendPartial(text, clearsWhenEmpty: false)
         }
         voice.onFinal = { [weak self] text in
             guard let self, self.state != .idle else { return }
-            self.sessionKeys.noteSpeech()
-            self.showRequest(text)
-            self.clearTurn()
-            self.turnStartedAt = .now
-            FlashLog.session.info("user.final sent")
-            self.core?.userFinal(text)
+            self.sendFinal(text, source: "voice")
+        }
+        typedInput?.onPartial = { [weak self] text in
+            guard let self, self.isSessionOpen else { return }
+            self.sendPartial(text, clearsWhenEmpty: true)
+        }
+        typedInput?.onFinal = { [weak self] text in
+            guard let self, self.isSessionOpen else { return }
+            self.sendFinal(text, source: "typed")
         }
         voice.onInterrupt = { [weak self] in
             guard let self, self.state != .idle else { return }
@@ -326,6 +343,30 @@ public final class AppCoordinator {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         notch.request = trimmed
+    }
+
+    /// A partial from speech or typing: show it and let the core warm early.
+    /// Typed input clears the line when the user deletes every character.
+    private func sendPartial(_ text: String, clearsWhenEmpty: Bool) {
+        sessionKeys.noteSpeech()
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if clearsWhenEmpty {
+            notch.request = trimmed
+        } else {
+            showRequest(text)
+        }
+        core?.userPartial(text)
+    }
+
+    /// A finished turn from speech or typing. The typed text itself is never
+    /// logged (AGENTS.md rule 6); only the source code is.
+    private func sendFinal(_ text: String, source: String) {
+        sessionKeys.noteSpeech()
+        showRequest(text)
+        clearTurn()
+        turnStartedAt = .now
+        FlashLog.session.info("user.final sent source=\(source, privacy: .public)")
+        core?.userFinal(text)
     }
 
     /// Drops the previous turn's card content when a new request starts.
@@ -413,10 +454,12 @@ public final class AppCoordinator {
                 }
             case .idle:
                 endPermissionCheck()
+                isSessionOpen = false
                 notice = nil
                 isMuted = false
                 clearTurn()
                 sessionKeys.sessionDidStop()
+                typedInput?.stop()
                 voice.stop()
                 voice.interrupt()
                 endOfSession()
