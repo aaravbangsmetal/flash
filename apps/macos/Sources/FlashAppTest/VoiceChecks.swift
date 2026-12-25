@@ -16,6 +16,229 @@ enum VoiceChecks {
         registry.add("voice.speech-activity") { try checkSpeechActivity() }
         registry.add("voice.tap-block-runs-off-main") { try await checkTapBlockOffMain() }
         registry.add("voice.callback-bridge-any-thread") { try await checkCallbackBridge() }
+        registry.add("voice.level-meter") { try checkLevelMeter() }
+        registry.add("voice.level-envelope") { try checkLevelEnvelope() }
+        registry.add("voice.level-timeline") { try checkLevelTimeline() }
+        registry.add("voice.notch-level-by-state") { try checkNotchLevelByState() }
+        registry.add("voice.transcriber-locale") { try await checkTranscriberLocale() }
+        registry.add("voice.failure-notices") { try checkFailureNotices() }
+        registry.add("voice.speech-renderer-off-main") { try await checkSpeechRendererOffMain() }
+        registry.add("voice.playback-level-tap") { try await checkPlaybackLevelTap() }
+        registry.add("voice.speech-shares-mic-engine") { try checkSpeechSharesMicEngine() }
+    }
+
+    // MARK: Voice level
+
+    /// A buffer of `count` samples of a sine with the given peak amplitude.
+    private static func sine(amplitude: Double, frequency: Double = 1_000, rate: Double = 48_000, count: Int = 4_800) -> [Float] {
+        (0..<count).map { index in
+            Float(amplitude * sin(2 * .pi * frequency * Double(index) / rate))
+        }
+    }
+
+    private static func checkLevelMeter() throws {
+        try expect(VoiceLevelMeter.level(rms: 0 as Double) == 0, "silence gives 0")
+        try expect(VoiceLevelMeter.level(rms: AudioLevel.rms([Float](repeating: 0, count: 960))) == 0, "zeros give 0")
+        try expect(VoiceLevelMeter.dbfs(rms: 0) == VoiceLevelMeter.silenceDBFS, "silence has a finite dBFS")
+        try expect(VoiceLevelMeter.level(rms: Double.nan) == 0, "NaN is silence")
+        try expect(VoiceLevelMeter.level(rms: AudioLevel.rms([Float](repeating: 1, count: 960))) == 1, "full scale gives 1")
+        try expect(VoiceLevelMeter.level(rms: AudioLevel.rms(sine(amplitude: 1))) == 1, "full-scale sine gives 1")
+        // -50 dBFS is the floor and -10 dBFS the ceiling.
+        try expect(VoiceLevelMeter.level(rms: pow(10, -50.0 / 20)) < 1e-9, "the floor gives 0")
+        try expect(abs(VoiceLevelMeter.level(rms: pow(10, -10.0 / 20)) - 1) < 1e-9, "the ceiling gives 1")
+        try expect(abs(VoiceLevelMeter.level(rms: pow(10, -30.0 / 20)) - 0.5) < 1e-9, "-30 dBFS is half way")
+        // A 0.1-peak sine has RMS 0.1/√2, about -23.01 dBFS: (50 - 23.01) / 40.
+        let quiet = VoiceLevelMeter.level(rms: AudioLevel.rms(sine(amplitude: 0.1)))
+        let expected = (20 * log10(0.1 / 2.0.squareRoot()) + 50) / 40
+        try expect(abs(quiet - expected) < 0.002, "0.1 sine level \(quiet), expected \(expected)")
+        try expect(abs(expected - 0.6747) < 0.001, "expected value for the 0.1 sine")
+        try expect(VoiceLevelMeter.level(rms: AudioLevel.rms(sine(amplitude: 0.001))) == 0, "a sine under the floor gives 0")
+        // Deterministic: the same audio always gives the same level.
+        let again = VoiceLevelMeter.level(rms: AudioLevel.rms(sine(amplitude: 0.1)))
+        try expect(again == quiet, "the level path is deterministic")
+    }
+
+    private static func checkLevelEnvelope() throws {
+        var rise = LevelEnvelope()
+        rise.process(1, duration: 0.02)
+        try expect(abs(rise.value - (1 - exp(-0.02 / 0.015))) < 1e-9, "attack follows its time constant")
+        rise.process(1, duration: 0.03)
+        try expect(rise.value > 0.95, "attack reaches the level within 50 ms")
+
+        var fall = LevelEnvelope()
+        fall.process(1, duration: 1)
+        try expect(fall.value > 0.999, "settles at the target")
+        fall.process(0, duration: 0.05)
+        try expect(abs(fall.value - exp(-0.05 / 0.2)) < 1e-6, "release follows its time constant")
+        try expect(fall.value > 0.7, "release is slower than attack")
+        fall.process(0, duration: 2)
+        try expect(fall.value < 0.001, "release falls to silence")
+
+        var clamp = LevelEnvelope()
+        clamp.process(4, duration: 1)
+        try expect(clamp.value <= 1, "levels above 1 are clamped")
+        clamp.process(.nan, duration: 0.02)
+        try expect(clamp.value.isFinite && clamp.value < 1, "NaN is treated as silence")
+        let before = clamp.value
+        clamp.process(1, duration: 0)
+        try expect(clamp.value == before, "zero duration doesn't move")
+        clamp.reset()
+        try expect(clamp.value == 0, "reset is silence")
+    }
+
+    private static func checkLevelTimeline() throws {
+        var timeline = VoiceLevelTimeline()
+        try expect(timeline.tick(elapsed: 1 / 30) == 0, "nothing queued is silence")
+        // One 100 ms tap buffer arrives as five 20 ms windows at once.
+        timeline.push([1, 1, 1, 1, 1])
+        try expect(abs(timeline.queuedDuration - 0.1) < 1e-9, "five windows queued")
+        let first = timeline.tick(elapsed: 1 / 30)
+        try expect(abs(first - (1 - exp(-0.02 / 0.015))) < 1e-9, "a 33 ms tick plays one 20 ms window")
+        var ticks = 1
+        while timeline.queuedDuration > 0, ticks < 20 {
+            _ = timeline.tick(elapsed: 1 / 30)
+            ticks += 1
+        }
+        try expect(ticks == 3, "100 ms of windows plays over three 30 Hz ticks, took \(ticks)")
+        let held = timeline.level
+        try expect(timeline.tick(elapsed: 1 / 30) == held, "an empty queue holds until the next buffer")
+
+        var capped = VoiceLevelTimeline()
+        capped.push([Double](repeating: 0.5, count: 100))
+        try expect(capped.queuedDuration <= capped.maximumLag + 1e-9, "the queue never lags more than its cap")
+        capped.reset()
+        try expect(capped.level == 0 && capped.queuedDuration == 0, "reset clears the queue and level")
+    }
+
+    private static func checkNotchLevelByState() throws {
+        let levels = VoiceLevels(user: 0.4, flash: 0.7)
+        try expect(levels.notchLevel(for: .listening, muted: false) == 0.4, "listening shows the user's voice")
+        try expect(levels.notchLevel(for: .listening, muted: true) == nil, "muted shows no level")
+        try expect(levels.notchLevel(for: .speaking, muted: false) == 0.7, "speaking shows Flash's voice")
+        try expect(levels.notchLevel(for: .speaking, muted: true) == 0.7, "mute doesn't hide Flash's voice")
+        for state in [SessionState.idle, .thinking, .acting] {
+            try expect(levels.notchLevel(for: state, muted: false) == nil, "\(state) has no level")
+        }
+        try expect(VoiceLevels.silent.notchLevel(for: .speaking, muted: false) == nil, "no speech audio is nil")
+        try expect(VoiceLevels.silent.notchLevel(for: .listening, muted: false) == nil, "no mic audio is nil")
+    }
+
+    // MARK: Listening setup
+
+    private static func checkTranscriberLocale() async throws {
+        let candidates = TranscriberLocale.candidates(
+            current: Locale(identifier: "en_IN"),
+            preferredLanguages: ["en-IN", "fr-FR", "en-IN"]
+        )
+        try expect(
+            candidates.map(\.identifier) == ["en_IN", "en-IN", "fr-FR"],
+            "candidates keep order without duplicates: \(candidates.map(\.identifier))"
+        )
+        let supported = ["fr_FR", "de_DE"]
+        let picked = await TranscriberLocale.pick(from: candidates) { locale in
+            let key = locale.identifier.replacingOccurrences(of: "-", with: "_")
+            return supported.contains(key) ? Locale(identifier: key) : nil
+        }
+        try expect(picked?.identifier == "fr_FR", "the first supported preferred language wins")
+        let none = await TranscriberLocale.pick(from: [Locale(identifier: "xx_YY")]) { _ in nil }
+        try expect(none == nil, "no supported preference is a failure, never an arbitrary locale")
+    }
+
+    private static func checkFailureNotices() throws {
+        var codes = Set<String>()
+        for failure in VoiceFailure.allCases {
+            try expect(!failure.notice.isEmpty, "\(failure) has a notice")
+            try expect(failure.rawValue.allSatisfy { $0.isLowercase || $0 == "_" }, "\(failure) code is snake case")
+            codes.insert(failure.rawValue)
+        }
+        try expect(codes.count == VoiceFailure.allCases.count, "failure codes are unique")
+        try expect(VoiceFailure.microphoneDenied.isPermission, "microphone is a permission")
+        try expect(VoiceFailure.speechRecognitionDenied.isPermission, "speech recognition is a permission")
+        try expect(!VoiceFailure.assetInstallFailed.isPermission, "asset install isn't a permission")
+        try expect(VoiceFailure.microphoneDenied.notice.contains("Microphone"), "names the microphone")
+        try expect(VoiceFailure.speechRecognitionDenied.notice.contains("Speech Recognition"), "names speech recognition")
+        try expect(VoiceFailure.microphoneDenied.notice.contains("System Settings"), "says where to allow it")
+    }
+
+    // MARK: Speech out
+
+    /// `AVSpeechSynthesizer.write` calls back on its own queue. This drives the
+    /// real buffer callback from a background queue with a synthesizer-like
+    /// 22.05 kHz Int16 buffer, then the zero-length end marker, so a callback
+    /// that inherited the main actor crashes here instead of in the app.
+    private static func checkSpeechRendererOffMain() async throws {
+        guard let output = VoiceController.playbackFormat,
+              let source = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 22_050, channels: 1, interleaved: true),
+              let buffer = AVAudioPCMBuffer(pcmFormat: source, frameCapacity: 2_205),
+              let end = AVAudioPCMBuffer(pcmFormat: source, frameCapacity: 1),
+              let samples = buffer.int16ChannelData
+        else {
+            throw CheckFailure("could not build speech buffers")
+        }
+        buffer.frameLength = 2_205
+        for index in 0..<Int(buffer.frameLength) {
+            samples[0][index] = Int16(8_000 * sin(2 * .pi * 440 * Double(index) / 22_050))
+        }
+        end.frameLength = 0
+        let renderer = SpeechRenderer(outputFormat: output)
+        let log = SpeechLog()
+        let callback = SpeechRenderer.callback(renderer: renderer) { delivered in
+            log.record(delivered.map { Int($0.buffer.frameLength) }, offMain: !Thread.isMainThread,
+                       format: delivered?.buffer.format)
+        }
+        let input = UncheckedSpeech(buffer: buffer, end: end, callback: callback)
+        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+            DispatchQueue.global(qos: .userInitiated).async {
+                input.callback(input.buffer)
+                input.callback(input.end)
+                done.resume()
+            }
+        }
+        let entries = log.snapshot()
+        try expect(entries.allSatisfy(\.offMain), "speech callback ran on the main thread")
+        try expect(entries.last?.frames == nil, "the end marker is delivered last")
+        try expect(entries.dropLast().allSatisfy { $0.frames != nil }, "only the last delivery is the end")
+        try expect(entries.dropLast().allSatisfy { $0.format == output }, "every buffer is in the playback format")
+        let frames = entries.compactMap(\.frames).reduce(0, +)
+        // 100 ms at 22.05 kHz becomes about 4,800 frames at 48 kHz.
+        try expect(abs(frames - 4_800) <= 64, "resampled frame count \(frames)")
+    }
+
+    private static func checkPlaybackLevelTap() async throws {
+        guard let format = VoiceController.playbackFormat,
+              let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 4_800),
+              let samples = buffer.floatChannelData
+        else {
+            throw CheckFailure("could not build a playback buffer")
+        }
+        buffer.frameLength = 4_800
+        let wave = sine(amplitude: 0.1)
+        for index in 0..<wave.count {
+            samples[0][index] = wave[index]
+        }
+        let log = LevelLog()
+        let block = PlaybackLevelTap.block { levels in
+            log.record(count: levels.count, peak: levels.max() ?? 0, frameDuration: 0.02)
+        }
+        let sendable = UncheckedBuffer(buffer: buffer, tap: block)
+        let when = AVAudioTime(sampleTime: 0, atRate: format.sampleRate)
+        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+            DispatchQueue.global(qos: .userInitiated).async {
+                sendable.tap(sendable.buffer, when)
+                done.resume()
+            }
+        }
+        let entries = log.snapshot()
+        try expect(entries.count == 1, "the playback tap reported \(entries.count) times")
+        try expect(entries.first?.count == 5, "100 ms is five 20 ms windows")
+        let level = VoiceLevelMeter.level(rms: entries.first?.peak ?? 0)
+        try expect(abs(level - 0.6747) < 0.01, "Flash's level comes from its samples: \(level)")
+    }
+
+    private static func checkSpeechSharesMicEngine() throws {
+        // Building the controller opens no device; it only attaches the node.
+        let controller = VoiceController()
+        try expect(controller.speechSharesMicEngine, "speech must play on the mic's voice-processing engine")
     }
 
     // MARK: Audio thread isolation
@@ -420,6 +643,35 @@ private func expectOffMain() throws {
 private struct UncheckedBuffer: @unchecked Sendable {
     let buffer: AVAudioPCMBuffer
     let tap: AVAudioNodeTapBlock
+}
+
+private struct UncheckedSpeech: @unchecked Sendable {
+    let buffer: AVAudioPCMBuffer
+    let end: AVAudioPCMBuffer
+    let callback: AVSpeechSynthesizer.BufferCallback
+}
+
+private final class SpeechLog: @unchecked Sendable {
+    struct Entry {
+        let frames: Int?
+        let offMain: Bool
+        let format: AVAudioFormat?
+    }
+
+    private let lock = NSLock()
+    private var entries: [Entry] = []
+
+    func record(_ frames: Int?, offMain: Bool, format: AVAudioFormat?) {
+        lock.lock()
+        entries.append(Entry(frames: frames, offMain: offMain, format: format))
+        lock.unlock()
+    }
+
+    func snapshot() -> [Entry] {
+        lock.lock()
+        defer { lock.unlock() }
+        return entries
+    }
 }
 
 private final class LevelLog: @unchecked Sendable {

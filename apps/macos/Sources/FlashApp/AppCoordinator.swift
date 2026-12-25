@@ -64,7 +64,20 @@ public final class AppCoordinator {
     @ObservationIgnored private let voice: any InterruptibleVoiceIO
     @ObservationIgnored private let tools: ToolRegistry
     @ObservationIgnored private let brain: any BrainSettingsProviding
+    @ObservationIgnored private let permissions: any PermissionService
     @ObservationIgnored private var revealTask: Task<Void, Never>?
+    @ObservationIgnored private var permissionTask: Task<Void, Never>?
+    /// Bumped on every start and stop, so a permission check from an earlier
+    /// session can't start the mic in a later one.
+    @ObservationIgnored private var sessionGeneration = 0
+    /// Microphone, Speech Recognition and Accessibility were all granted for
+    /// this session; until then the mic stays off.
+    @ObservationIgnored private var permissionsReady = false
+    /// A one-line message the notch shows instead of silence, such as a
+    /// missing permission. It holds the card until the core moves on.
+    @ObservationIgnored private var notice: String?
+    @ObservationIgnored private var levels = VoiceLevels.silent
+    @ObservationIgnored private var turnStartedAt: ContinuousClock.Instant?
     @ObservationIgnored private var settingsGeneration = 0
     @ObservationIgnored private var routeTitle = ""
 
@@ -83,6 +96,7 @@ public final class AppCoordinator {
             voice: VoiceController(),
             tools: tools,
             brain: BrainSettings(),
+            permissions: SystemPermissionService(),
             coreFactory: { handler in CoreClient { event in handler(event) } }
         )
     }
@@ -96,6 +110,7 @@ public final class AppCoordinator {
         voice: any InterruptibleVoiceIO,
         tools: ToolRegistry,
         brain: any BrainSettingsProviding,
+        permissions: any PermissionService,
         coreFactory: @escaping CoreClientFactory
     ) {
         self.notch = notch
@@ -104,7 +119,11 @@ public final class AppCoordinator {
         self.voice = voice
         self.tools = tools
         self.brain = brain
+        self.permissions = permissions
         self.coreVersion = CoreClient.version
+        FlashLog.app.info(
+            "launch core=\(CoreClient.version, privacy: .public) protocol=\(CoreProtocol.version, privacy: .public)"
+        )
 
         let handler = CoreEventHandler { [weak self] event in
             self?.handle(event)
@@ -125,14 +144,26 @@ public final class AppCoordinator {
         notch.voiceLevel = nil
         isMuted = false
         lastErrorCode = nil
+        notice = nil
+        levels = .silent
+        sessionGeneration += 1
+        permissionsReady = false
+        FlashLog.session.info("session start generation=\(self.sessionGeneration, privacy: .public)")
         sessionKeys.sessionDidStart()
         core?.sessionStart()
         showCursor()
+        permissionTask?.cancel()
+        let generation = sessionGeneration
+        permissionTask = Task { [weak self] in
+            await self?.preparePermissions(generation: generation)
+        }
     }
 
     public func stopSession(_ reason: StopReason) {
+        FlashLog.session.info("session stop reason=\(reason.rawValue, privacy: .public)")
         revealTask?.cancel()
         revealTask = nil
+        endPermissionCheck()
         isMuted = false
         sessionKeys.sessionDidStop()
         voice.stop()
@@ -160,6 +191,96 @@ public final class AppCoordinator {
         }
     }
 
+    // MARK: Permissions
+
+    /// Asks for what a session needs in order (Microphone, Speech
+    /// Recognition, Accessibility), re-reading the real state after each
+    /// prompt. A missing permission is named in the notch and re-checked once
+    /// a second, so the session carries on by itself once it is granted.
+    private func preparePermissions(generation: Int) async {
+        var requested: Set<PermissionKind> = []
+        var reported: PermissionKind?
+        while !Task.isCancelled, generation == sessionGeneration {
+            let snapshot = permissions.current()
+            switch SessionPermissions.next(in: snapshot, requested: requested) {
+            case .ready:
+                if reported != nil {
+                    FlashLog.permissions.info("session permissions granted")
+                    clearNotice()
+                }
+                permissionsReady = true
+                if state == .listening, !isMuted {
+                    voice.start()
+                }
+                return
+            case .request(let kind):
+                requested.insert(kind)
+                await permissions.request(kind)
+                if kind == .accessibility {
+                    sessionKeys.accessibilityMayHaveChanged()
+                }
+            case .missing(let kind):
+                if reported != kind {
+                    reported = kind
+                    FlashLog.permissions.error(
+                        "session blocked code=permission_missing kind=\(kind.rawValue, privacy: .public)"
+                    )
+                    showNotice(SessionPermissions.notice(for: kind))
+                    // Right after its own prompt, macOS's Accessibility alert
+                    // already offers System Settings; otherwise open
+                    // Settings › Permissions, whose row opens the right page.
+                    if !requested.contains(kind) {
+                        requestSettings(.permissions)
+                    }
+                }
+                try? await Task.sleep(for: .seconds(1))
+            }
+        }
+    }
+
+    private func endPermissionCheck() {
+        permissionTask?.cancel()
+        permissionTask = nil
+        sessionGeneration += 1
+        permissionsReady = false
+    }
+
+    /// Shows a one-line message in the notch's answer card.
+    private func showNotice(_ text: String) {
+        notice = text
+        notch.steps = []
+        notch.answer = text
+        notch.voiceLevel = nil
+        notch.state = .speaking
+    }
+
+    private func clearNotice() {
+        guard notice != nil else { return }
+        notice = nil
+        notch.answer = answer
+        notch.steps = steps
+        notch.state = state
+    }
+
+    private func handleVoiceStatus(_ status: VoiceStatus) {
+        guard state != .idle else { return }
+        switch status {
+        case .preparingSpeech:
+            showNotice("Getting speech recognition ready. This happens once.")
+        case .listening:
+            clearNotice()
+        case .failed(let failure):
+            showNotice(failure.notice)
+            if failure.isPermission {
+                requestSettings(.permissions)
+            }
+        }
+    }
+
+    private func updateVoiceLevel() {
+        notch.voiceLevel = notice == nil ? levels.notchLevel(for: state, muted: isMuted) : nil
+    }
+
     private func wireHandlers() {
         sessionKeys.onStart = { [weak self] in self?.startSession() }
         sessionKeys.onStop = { [weak self] in self?.stopSession(.escape) }
@@ -176,15 +297,21 @@ public final class AppCoordinator {
             self.sessionKeys.noteSpeech()
             self.showRequest(text)
             self.clearTurn()
+            self.turnStartedAt = .now
+            FlashLog.session.info("user.final sent")
             self.core?.userFinal(text)
         }
         voice.onInterrupt = { [weak self] in
             guard let self, self.state != .idle else { return }
             self.core?.userInterrupt()
         }
-        voice.onLevel = { [weak self] level in
-            guard let self, self.state == .listening, !self.isMuted else { return }
-            self.notch.voiceLevel = level
+        voice.onLevels = { [weak self] levels in
+            guard let self else { return }
+            self.levels = levels
+            self.updateVoiceLevel()
+        }
+        voice.onStatus = { [weak self] status in
+            self?.handleVoiceStatus(status)
         }
         notch.onStop = { [weak self] in self?.stopSession(.escape) }
     }
@@ -212,10 +339,11 @@ public final class AppCoordinator {
         // Mute is app-side: the protocol has no mute message, so the core keeps
         // the session going and Voice stops feeding it.
         isMuted.toggle()
+        FlashLog.session.info("mute=\(self.isMuted, privacy: .public)")
         if isMuted {
             voice.stop()
             notch.voiceLevel = nil
-        } else if state != .idle {
+        } else if state != .idle, permissionsReady {
             voice.start()
         }
     }
@@ -243,28 +371,42 @@ public final class AppCoordinator {
         case .hello(let protocolVersion, let version):
             if protocolVersion == CoreProtocol.version, !version.isEmpty {
                 coreVersion = version
+            } else {
+                FlashLog.core.error(
+                    "core hello code=protocol_mismatch protocol=\(protocolVersion, privacy: .public)"
+                )
             }
         case .state(let newState):
             let previous = state
             state = newState
-            notch.state = newState
+            if previous != newState {
+                logState(from: previous, to: newState)
+            }
+            // A notice holds the card while the core waits for the user; any
+            // other state means the session has moved on.
+            if notice != nil, newState != .listening {
+                notice = nil
+            }
+            if notice == nil {
+                notch.state = newState
+            }
             // A new turn drops the previous card content. `user.final` clears it
             // in the voice handler; these transitions cover turns that did not
             // arrive through voice.
             if newState == .thinking || (previous == .listening && newState == .acting) {
                 clearTurn()
             }
-            if newState != .listening {
-                notch.voiceLevel = nil
-            }
+            updateVoiceLevel()
             switch newState {
             case .listening:
                 if isMuted {
                     voice.stop()
-                } else {
+                } else if permissionsReady {
                     voice.start()
                 }
             case .idle:
+                endPermissionCheck()
+                notice = nil
                 isMuted = false
                 clearTurn()
                 sessionKeys.sessionDidStop()
@@ -285,7 +427,18 @@ public final class AppCoordinator {
         case .toolCall(let id, let name, let args):
             Task { [weak self] in
                 guard let self else { return }
+                let started = ContinuousClock.now
                 let result = await self.tools.run(name: name, args: args)
+                let ms = FlashLog.milliseconds(since: started)
+                if result.ok {
+                    FlashLog.tools.info(
+                        "tool id=\(id, privacy: .public) name=\(name, privacy: .public) ok ms=\(ms, privacy: .public)"
+                    )
+                } else {
+                    FlashLog.tools.error(
+                        "tool id=\(id, privacy: .public) name=\(name, privacy: .public) code=\(result.error ?? "none", privacy: .public) ms=\(ms, privacy: .public)"
+                    )
+                }
                 guard self.state != .idle else { return }
                 self.core?.toolResult(
                     id: id,
@@ -316,6 +469,7 @@ public final class AppCoordinator {
                 self.core?.confirmResult(id: id, allow: allow)
             }
         case .error(let code, _):
+            FlashLog.core.error("core error code=\(code.rawValue, privacy: .public)")
             lastErrorCode = code
             switch code {
             case .noBrain:
@@ -326,7 +480,22 @@ public final class AppCoordinator {
                 break
             }
         case .unknown:
-            break
+            FlashLog.core.error("core event code=unknown")
+        }
+    }
+
+    private func logState(from previous: SessionState, to next: SessionState) {
+        if let start = turnStartedAt, previous == .listening || previous == .thinking {
+            FlashLog.session.info(
+                "state \(previous.rawValue, privacy: .public)->\(next.rawValue, privacy: .public) since_final_ms=\(FlashLog.milliseconds(since: start), privacy: .public)"
+            )
+        } else {
+            FlashLog.session.info(
+                "state \(previous.rawValue, privacy: .public)->\(next.rawValue, privacy: .public)"
+            )
+        }
+        if next == .speaking || next == .idle {
+            turnStartedAt = nil
         }
     }
 }
