@@ -30,6 +30,12 @@ public final class ScreenshotStore {
     }
 
     public func write(_ data: Data) throws -> URL {
+        // Session-end cleanup removes the directory, so a later session puts it back.
+        try? FileManager.default.createDirectory(
+            at: directory,
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
+        )
         let url = directory.appendingPathComponent("shot-\(UUID().uuidString).png")
         let created = FileManager.default.createFile(
             atPath: url.path,

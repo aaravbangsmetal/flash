@@ -62,12 +62,27 @@ public final class ScreenReadTool: ToolHandling {
             limits: AXCompactLimits(maxDepth: depth, maxNodes: ToolLimits.maxScreenNodes)
         )
         var references: [String: AXElementBox] = [:]
+        var frames: [Int: CGPoint] = [:]
+        collectCenters(read.tree, into: &frames)
+        var centers: [String: CGPoint] = [:]
         for (reference, nodeID) in compacted.references {
             if let box = read.elements[nodeID] {
                 references["#\(reference)"] = box
             }
+            if let center = frames[nodeID] {
+                centers["#\(reference)"] = center
+            }
         }
-        store.replace(references)
+        store.replace(references, centers: centers)
         return ToolResult(ok: true, output: .string(compacted.text))
+    }
+
+    private func collectCenters(_ node: AXNode, into frames: inout [Int: CGPoint]) {
+        if let frame = node.frame {
+            frames[node.id] = frame.center
+        }
+        for child in node.children {
+            collectCenters(child, into: &frames)
+        }
     }
 }

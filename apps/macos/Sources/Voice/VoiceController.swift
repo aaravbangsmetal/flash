@@ -16,6 +16,7 @@ public final class VoiceController: NSObject, InterruptibleVoiceIO, AVSpeechSynt
     public var onPartial: ((String) -> Void)?
     public var onFinal: ((String) -> Void)?
     public var onInterrupt: (() -> Void)?
+    public var onLevel: ((Double) -> Void)?
 
     private let synthesizer = AVSpeechSynthesizer()
     private var chunker = SpeechChunker()
@@ -373,6 +374,9 @@ public final class VoiceController: NSObject, InterruptibleVoiceIO, AVSpeechSynt
         audioTime: TimeInterval
     ) {
         guard isListening else { return }
+        if let peak = levels.max() {
+            onLevel?(Double(min(max(peak, 0), 1)))
+        }
         lastAudioTime = max(lastAudioTime, audioTime)
         let interrupting = SettingsKeys.interrupting.read()
         let startTime = audioTime - Double(levels.count) * frameDuration

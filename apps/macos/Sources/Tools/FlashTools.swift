@@ -12,10 +12,10 @@ public enum FlashTools {
     /// Deletes every screenshot taken in this process. The coordinator should
     /// call this when a session ends (docs/protocol.md › screen.shot).
     public static func cleanUpTemporaryFiles() {
+        // Stores stay registered so the next session's screenshots are cleaned too.
         for store in screenshotStores {
             store.cleanup()
         }
-        screenshotStores.removeAll()
     }
 
     public static func registerAll(
@@ -27,10 +27,11 @@ public enum FlashTools {
         capturer: (any ScreenCapturing)? = nil,
         input: (any InputPosting)? = nil,
         sleeper: ToolSleeper = .live,
-        secureInput: (@MainActor () -> Bool)? = nil
+        secureInput: (@MainActor () -> Bool)? = nil,
+        elementStore: ElementStore? = nil
     ) {
         let permissions = permissions ?? SystemToolPermissions()
-        let store = ElementStore()
+        let store = elementStore ?? ElementStore()
         let treeReader = reader ?? LiveAXTreeReader()
         let screenshots = screenshotStore ?? ScreenshotStore()
         screenshotStores.append(screenshots)
