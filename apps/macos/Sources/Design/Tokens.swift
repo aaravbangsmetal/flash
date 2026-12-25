@@ -27,6 +27,27 @@ public enum Tokens {
         public static let flightMin: TimeInterval = 0.25
         /// Longest flight: the design's 400 ms ceiling.
         public static let flightMax: TimeInterval = 0.40
+        /// Distance at which a flight reaches `flightMax`; shorter hops take
+        /// proportionally less time.
+        public static let flightDistance: CGFloat = 600
+        /// Gentle sideways bow as a fraction of the flight distance.
+        public static let flightBow: CGFloat = 0.12
+        /// Cap on the bow in points so long flights stay close to a line.
+        public static let flightBowMax: CGFloat = 48
+        /// Fade used instead of flight when Reduce Motion is on.
+        public static let fadeDuration: TimeInterval = 0.20
+        /// Contrasting outline around the cursor shape.
+        public static let outline: CGFloat = 1.5
+        /// Ring diameter at the end of a click ripple.
+        public static let rippleSize: CGFloat = 40
+        /// Ring line width for a click ripple.
+        public static let rippleStroke: CGFloat = 3
+        /// How long a click ripple lasts.
+        public static let rippleDuration: TimeInterval = 0.4
+        /// Cursor size setting multipliers (`SettingsKeys.cursorSize`).
+        public static let smallScale: CGFloat = 0.85
+        public static let mediumScale: CGFloat = 1
+        public static let largeScale: CGFloat = 1.2
     }
 
     public enum Marks {
@@ -36,6 +57,26 @@ public enum Tokens {
         /// How long a mark stays before fading; long enough to read, short
         /// enough not to clutter.
         public static let lifetime: TimeInterval = 8
+        /// Style size multipliers for arrows, circles, boxes and highlights.
+        public static let sizeSmallScale: CGFloat = 0.75
+        public static let sizeMediumScale: CGFloat = 1
+        public static let sizeLargeScale: CGFloat = 1.5
+        public static let sizeExtraLargeScale: CGFloat = 2
+        /// Span used when a circle, box or highlight is given only one point.
+        public static let defaultSpan: CGFloat = 96
+        /// Corner radius for boxes, highlights and the text card.
+        public static let cornerRadius: CGFloat = 8
+        /// Arrowhead length and half-angle at the base style.
+        public static let arrowHeadLength: CGFloat = 14
+        public static let arrowHeadAngle: CGFloat = 28
+        /// Opacity of a highlight's fill.
+        public static let highlightOpacity: CGFloat = 0.35
+        /// Fade in and fade out for marks and on-screen text.
+        public static let fadeDuration: TimeInterval = 0.25
+        /// Heavier strokes when Increase Contrast is on.
+        public static let increasedContrastScale: CGFloat = 1.5
+        /// Maximum width of an on-screen text card.
+        public static let textWidth: CGFloat = 280
     }
 
     public enum Spacing {
