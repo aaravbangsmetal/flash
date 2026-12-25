@@ -27,10 +27,11 @@ public enum FlashTools {
         capturer: (any ScreenCapturing)? = nil,
         input: (any InputPosting)? = nil,
         sleeper: ToolSleeper = .live,
-        secureInput: (@MainActor () -> Bool)? = nil
+        secureInput: (@MainActor () -> Bool)? = nil,
+        elementStore: ElementStore? = nil
     ) {
         let permissions = permissions ?? SystemToolPermissions()
-        let store = ElementStore()
+        let store = elementStore ?? ElementStore()
         let treeReader = reader ?? LiveAXTreeReader()
         let screenshots = screenshotStore ?? ScreenshotStore()
         screenshotStores.append(screenshots)

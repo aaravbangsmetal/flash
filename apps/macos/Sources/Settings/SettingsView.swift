@@ -48,7 +48,7 @@ public enum SettingsSection: String, CaseIterable, Identifiable, Hashable, Senda
 public struct SettingsView: View {
     @State private var model: SettingsModel
     @State private var brain: BrainSetupModel
-    @State private var selection: SettingsSection? = .general
+    @State private var selection: SettingsSection?
 
     private let coreVersion: String
     private let permissionService: any PermissionService
@@ -56,8 +56,13 @@ public struct SettingsView: View {
     private let launch: any LaunchAtLoginControlling
     private let history: any HistoryClearing
     private let appInfo: AppInfo
+    private let sectionRequest: SettingsSection?
 
-    public init(coreVersion: String = "", onSettingsChanged: @escaping @MainActor () -> Void = {}) {
+    public init(
+        coreVersion: String = "",
+        sectionRequest: SettingsSection? = nil,
+        onSettingsChanged: @escaping @MainActor () -> Void = {}
+    ) {
         self.init(
             model: SettingsModel(onChange: onSettingsChanged),
             brain: BrainSetupModel(onChange: onSettingsChanged),
@@ -66,7 +71,8 @@ public struct SettingsView: View {
             voiceCatalog: SystemVoiceCatalog(),
             launch: SystemLaunchAtLogin(),
             history: SystemHistoryClearer(),
-            appInfo: .current
+            appInfo: .current,
+            sectionRequest: sectionRequest
         )
     }
 
@@ -78,7 +84,8 @@ public struct SettingsView: View {
         voiceCatalog: any VoiceCatalog,
         launch: any LaunchAtLoginControlling,
         history: any HistoryClearing,
-        appInfo: AppInfo
+        appInfo: AppInfo,
+        sectionRequest: SettingsSection? = nil
     ) {
         _model = State(initialValue: model)
         _brain = State(initialValue: brain)
@@ -88,6 +95,8 @@ public struct SettingsView: View {
         self.launch = launch
         self.history = history
         self.appInfo = appInfo
+        self.sectionRequest = sectionRequest
+        _selection = State(initialValue: sectionRequest ?? .general)
     }
 
     public var body: some View {
@@ -108,6 +117,9 @@ public struct SettingsView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
         .frame(minWidth: Tokens.Settings.windowMinWidth, minHeight: Tokens.Settings.windowMinHeight)
+        .onChange(of: sectionRequest, initial: true) { _, section in
+            if let section { selection = section }
+        }
     }
 
     @ViewBuilder

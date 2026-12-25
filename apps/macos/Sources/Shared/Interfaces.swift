@@ -10,6 +10,14 @@ public protocol NotchPresenting: AnyObject {
     var state: SessionState { get set }
     var steps: [NotchStep] { get set }
     var answer: String { get set }
+    /// The user's turn, shown at the top of the card. Empty hides the line.
+    var request: String { get set }
+    /// The route line in the card footer. Empty hides it.
+    var route: String { get set }
+    /// 0...1 measured voice level; nil draws a resting wave.
+    var voiceLevel: Double? { get set }
+    /// Called when the Stop button is pressed.
+    var onStop: (() -> Void)? { get set }
     /// Shows the question with Deny and Allow; true means allow.
     func confirm(id: String, text: String, target: ScreenTarget?) async -> Bool
 }
@@ -38,6 +46,12 @@ public protocol OverlayPresenting: AnyObject {
     /// Erases one mark, or every mark when `id` is nil.
     func erase(id: String?)
     func showText(_ text: String, near target: ScreenTarget?, size: TextSize, pinned: Bool)
+    /// Hides Flash's cursor and its label when a session ends.
+    func hide()
+}
+
+public extension OverlayPresenting {
+    func hide() {}
 }
 
 public enum DrawKind: String, Sendable, CaseIterable {

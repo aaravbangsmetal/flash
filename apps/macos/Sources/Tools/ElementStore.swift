@@ -7,15 +7,23 @@ import Shared
 @MainActor
 public final class ElementStore {
     private var elements: [String: AXElementBox] = [:]
+    private var centers: [String: CGPoint] = [:]
 
     public init() {}
 
-    public func replace(_ elements: [String: AXElementBox]) {
+    public func replace(_ elements: [String: AXElementBox], centers: [String: CGPoint] = [:]) {
         self.elements = elements
+        self.centers = centers
     }
 
     public func box(for reference: String) -> AXElementBox? {
         elements[reference]
+    }
+
+    /// The element's centre from the last `screen.read`, for the overlay's
+    /// synchronous target lookup.
+    public func center(for reference: String) -> CGPoint? {
+        centers[reference]
     }
 
     public var count: Int {
@@ -24,6 +32,7 @@ public final class ElementStore {
 
     public func removeAll() {
         elements.removeAll()
+        centers.removeAll()
     }
 }
 

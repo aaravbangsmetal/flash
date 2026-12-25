@@ -1,4 +1,5 @@
 import CoreBridge
+import Design
 import Foundation
 import Notch
 import Observation
@@ -10,9 +11,41 @@ import Shared
 import Tools
 import Voice
 
+/// The coordinator's main-actor event handler, boxed so a core factory can
+/// hand it to `CoreClient`'s escaping callback.
+@MainActor
+public final class CoreEventHandler {
+    private let body: @MainActor @Sendable (CoreEvent) -> Void
+
+    public init(_ body: @escaping @MainActor @Sendable (CoreEvent) -> Void) {
+        self.body = body
+    }
+
+    public func callAsFunction(_ event: CoreEvent) {
+        body(event)
+    }
+}
+
+/// Builds the core bridge the coordinator drives. The app uses the real C ABI
+/// client; the checks inject one that also records the core's events.
+public typealias CoreClientFactory = @MainActor @Sendable (CoreEventHandler) -> CoreClient
+
+/// A Settings section the app should bring forward, such as Brains when no
+/// model is set up. `generation` changes on every request so asking twice for
+/// the same section still switches to it.
+public struct SettingsRequest: Equatable, Sendable {
+    public let section: SettingsSection
+    public let generation: Int
+
+    public init(section: SettingsSection, generation: Int) {
+        self.section = section
+        self.generation = generation
+    }
+}
+
 /// Routes core events to the presenters, voice and tools, and user input back
-/// to the core. Every module starts as a placeholder; each task swaps in its
-/// own implementation here in one place.
+/// to the core. The default initialiser wires the real modules; the designated
+/// initialiser takes each module as a parameter so a host can swap one out.
 @MainActor
 @Observable
 public final class AppCoordinator {
@@ -22,6 +55,7 @@ public final class AppCoordinator {
     public private(set) var answer = ""
     public private(set) var isMuted = false
     public private(set) var lastErrorCode: ErrorCode?
+    public private(set) var settingsRequest: SettingsRequest?
 
     @ObservationIgnored private var core: CoreClient?
     @ObservationIgnored private let notch: any NotchPresenting
@@ -30,16 +64,37 @@ public final class AppCoordinator {
     @ObservationIgnored private let voice: any InterruptibleVoiceIO
     @ObservationIgnored private let tools: ToolRegistry
     @ObservationIgnored private let brain: any BrainSettingsProviding
+    @ObservationIgnored private var revealTask: Task<Void, Never>?
+    @ObservationIgnored private var settingsGeneration = 0
 
-    public init() {
-        let notch = PlaceholderNotchPresenter()
+    public convenience init() {
         let overlay = OverlayPresenter()
-        let sessionKeys = SessionKeyMonitor()
-        let voice = VoiceController()
+        let elementStore = ElementStore()
+        overlay.resolveElement = { reference in elementStore.center(for: reference) }
         let tools = ToolRegistry()
-        FlashTools.registerAll(in: tools, overlay: overlay)
-        let brain = PlaceholderBrainSettings()
+        FlashTools.registerAll(in: tools, overlay: overlay, elementStore: elementStore)
+        self.init(
+            notch: NotchPresenter(),
+            overlay: overlay,
+            sessionKeys: SessionKeyMonitor(),
+            voice: VoiceController(),
+            tools: tools,
+            brain: BrainSettings(),
+            coreFactory: { handler in CoreClient { event in handler(event) } }
+        )
+    }
 
+    /// Designated initialiser: every module arrives here, so a host can build
+    /// the coordinator with its own presenters, voice, tools or core client.
+    public init(
+        notch: any NotchPresenting,
+        overlay: any OverlayPresenting,
+        sessionKeys: any SessionControlling,
+        voice: any InterruptibleVoiceIO,
+        tools: ToolRegistry,
+        brain: any BrainSettingsProviding,
+        coreFactory: @escaping CoreClientFactory
+    ) {
         self.notch = notch
         self.overlay = overlay
         self.sessionKeys = sessionKeys
@@ -48,9 +103,10 @@ public final class AppCoordinator {
         self.brain = brain
         self.coreVersion = CoreClient.version
 
-        let core = CoreClient { [weak self] event in
+        let handler = CoreEventHandler { [weak self] event in
             self?.handle(event)
         }
+        let core = coreFactory(handler)
         self.core = core
         wireHandlers()
         core.hello(tools: tools.names)
@@ -58,20 +114,29 @@ public final class AppCoordinator {
     }
 
     public func startSession() {
+        revealTask?.cancel()
+        revealTask = nil
         answer = ""
         notch.answer = ""
         steps = []
         notch.steps = []
+        notch.request = ""
+        notch.voiceLevel = nil
         isMuted = false
+        lastErrorCode = nil
         sessionKeys.sessionDidStart()
         core?.sessionStart()
+        showCursor()
     }
 
     public func stopSession(_ reason: StopReason) {
+        revealTask?.cancel()
+        revealTask = nil
         isMuted = false
         sessionKeys.sessionDidStop()
         voice.stop()
         voice.interrupt()
+        endOfSession()
         core?.sessionStop(reason)
     }
 
@@ -80,20 +145,57 @@ public final class AppCoordinator {
         sendConfig()
     }
 
+    /// Plays the notch's first-launch reveal once, while no session is running.
+    public func revealNotch() {
+        guard state == .idle, notch.state == .idle else { return }
+        notch.state = .listening
+        revealTask?.cancel()
+        revealTask = Task { [weak self] in
+            let hold = Tokens.Notch.morphDuration + Tokens.Notch.contentDelay
+                + Tokens.Notch.morphDuration
+            try? await Task.sleep(for: .seconds(hold))
+            guard !Task.isCancelled, let self, self.state == .idle else { return }
+            self.notch.state = .idle
+        }
+    }
+
     private func wireHandlers() {
         sessionKeys.onStart = { [weak self] in self?.startSession() }
         sessionKeys.onStop = { [weak self] in self?.stopSession(.escape) }
         sessionKeys.onMuteToggle = { [weak self] in self?.toggleMute() }
         sessionKeys.onTimeout = { [weak self] in self?.stopSession(.timeout) }
         voice.onPartial = { [weak self] text in
-            self?.sessionKeys.noteSpeech()
-            self?.core?.userPartial(text)
+            guard let self, self.state != .idle else { return }
+            self.sessionKeys.noteSpeech()
+            self.showRequest(text)
+            self.core?.userPartial(text)
         }
         voice.onFinal = { [weak self] text in
-            self?.sessionKeys.noteSpeech()
-            self?.core?.userFinal(text)
+            guard let self, self.state != .idle else { return }
+            self.sessionKeys.noteSpeech()
+            self.showRequest(text)
+            self.core?.userFinal(text)
         }
-        voice.onInterrupt = { [weak self] in self?.core?.userInterrupt() }
+        voice.onInterrupt = { [weak self] in
+            guard let self, self.state != .idle else { return }
+            self.core?.userInterrupt()
+        }
+        voice.onLevel = { [weak self] level in
+            guard let self, self.state == .listening, !self.isMuted else { return }
+            self.notch.voiceLevel = level
+        }
+        notch.onStop = { [weak self] in self?.stopSession(.escape) }
+    }
+
+    private func showRequest(_ text: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        notch.request = trimmed
+    }
+
+    private func showCursor() {
+        guard let pointer = ScreenGeometry.pointerLocation() else { return }
+        overlay.point(at: .point(pointer), label: nil)
     }
 
     private func toggleMute() {
@@ -102,13 +204,27 @@ public final class AppCoordinator {
         isMuted.toggle()
         if isMuted {
             voice.stop()
+            notch.voiceLevel = nil
         } else if state != .idle {
             voice.start()
         }
     }
 
     private func sendConfig() {
-        core?.config(brain: brain.currentBrain(), settings: brain.currentSettings())
+        let current = brain.currentBrain()
+        core?.config(brain: current, settings: brain.currentSettings())
+        notch.route = current.map { BrainKindLabels.title(for: $0.kind) } ?? ""
+    }
+
+    private func endOfSession() {
+        overlay.hide()
+        notch.voiceLevel = nil
+        FlashTools.cleanUpTemporaryFiles()
+    }
+
+    private func requestSettings(_ section: SettingsSection) {
+        settingsGeneration += 1
+        settingsRequest = SettingsRequest(section: section, generation: settingsGeneration)
     }
 
     private func handle(_ event: CoreEvent) {
@@ -120,6 +236,9 @@ public final class AppCoordinator {
         case .state(let newState):
             state = newState
             notch.state = newState
+            if newState != .listening {
+                notch.voiceLevel = nil
+            }
             switch newState {
             case .listening:
                 if isMuted {
@@ -132,9 +251,14 @@ public final class AppCoordinator {
                 notch.answer = ""
             case .idle:
                 isMuted = false
+                steps = []
+                notch.steps = []
+                answer = ""
+                notch.answer = ""
                 sessionKeys.sessionDidStop()
                 voice.stop()
                 voice.interrupt()
+                endOfSession()
             case .acting, .speaking:
                 break
             }
@@ -150,6 +274,7 @@ public final class AppCoordinator {
             Task { [weak self] in
                 guard let self else { return }
                 let result = await self.tools.run(name: name, args: args)
+                guard self.state != .idle else { return }
                 self.core?.toolResult(
                     id: id,
                     ok: result.ok,
@@ -175,10 +300,19 @@ public final class AppCoordinator {
             Task { [weak self] in
                 guard let self else { return }
                 let allow = await self.notch.confirm(id: id, text: text, target: target)
+                guard self.state != .idle else { return }
                 self.core?.confirmResult(id: id, allow: allow)
             }
         case .error(let code, _):
             lastErrorCode = code
+            switch code {
+            case .noBrain:
+                requestSettings(.brains)
+            case .permissionMissing:
+                requestSettings(.permissions)
+            default:
+                break
+            }
         case .unknown:
             break
         }
