@@ -158,6 +158,16 @@ public enum SettingsKeys {
     // Privacy
     public static let historyEnabled = SettingKey<Bool>("\(prefix)historyEnabled", default: true)
 
+    // Permissions
+    /// Permissions Flash has already shown the system prompt for. macOS has
+    /// no "not asked yet" state for Accessibility or Screen Recording, so
+    /// this tells a first request (which adds Flash to the System Settings
+    /// list) from a later one (which opens System Settings).
+    public static let permissionsPrompted = SettingKey<[String]>(
+        "\(prefix)permissionsPrompted",
+        default: []
+    )
+
     // First launch
     public static let onboardingCompleted = SettingKey<Bool>(
         "\(prefix)onboardingCompleted",

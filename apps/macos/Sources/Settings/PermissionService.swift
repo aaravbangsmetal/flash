@@ -129,14 +129,39 @@ public protocol PermissionService: AnyObject {
     func openSettings(for kind: PermissionKind)
 }
 
+public extension PermissionState {
+    /// Accessibility and Screen Recording only report allowed or not. Until
+    /// Flash has prompted once, "not allowed" means "not asked yet", so the
+    /// row asks (and macOS adds Flash to its list) instead of sending the user
+    /// to a System Settings page where Flash isn't listed yet.
+    init(trusted: Bool, prompted: Bool) {
+        if trusted {
+            self = .granted
+        } else {
+            self = prompted ? .denied : .notDetermined
+        }
+    }
+}
+
 @MainActor
 public final class SystemPermissionService: PermissionService {
-    public init() {}
+    private let defaults: UserDefaults
+
+    public init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+    }
 
     public func current() -> PermissionSnapshot {
-        PermissionSnapshot(
-            accessibility: AXIsProcessTrusted() ? .granted : .denied,
-            screenRecording: CGPreflightScreenCaptureAccess() ? .granted : .denied,
+        let prompted = Set(SettingsKeys.permissionsPrompted.read(from: defaults))
+        return PermissionSnapshot(
+            accessibility: PermissionState(
+                trusted: AXIsProcessTrusted(),
+                prompted: prompted.contains(PermissionKind.accessibility.rawValue)
+            ),
+            screenRecording: PermissionState(
+                trusted: CGPreflightScreenCaptureAccess(),
+                prompted: prompted.contains(PermissionKind.screenRecording.rawValue)
+            ),
             microphone: PermissionState(avStatus: AVCaptureDevice.authorizationStatus(for: .audio)),
             speechRecognition: PermissionState(
                 speechStatus: SFSpeechRecognizer.authorizationStatus()
@@ -145,6 +170,8 @@ public final class SystemPermissionService: PermissionService {
     }
 
     public func request(_ kind: PermissionKind) async {
+        FlashLog.permissions.info("request kind=\(kind.rawValue, privacy: .public)")
+        markPrompted(kind)
         switch kind {
         case .accessibility:
             // kAXTrustedCheckOptionPrompt's documented value; the SDK imports
@@ -165,7 +192,15 @@ public final class SystemPermissionService: PermissionService {
         }
     }
 
+    private func markPrompted(_ kind: PermissionKind) {
+        var prompted = SettingsKeys.permissionsPrompted.read(from: defaults)
+        guard !prompted.contains(kind.rawValue) else { return }
+        prompted.append(kind.rawValue)
+        SettingsKeys.permissionsPrompted.write(prompted, to: defaults)
+    }
+
     public func openSettings(for kind: PermissionKind) {
+        FlashLog.permissions.info("open settings kind=\(kind.rawValue, privacy: .public)")
         if let url = Self.settingsURL(for: kind) {
             NSWorkspace.shared.open(url)
         }

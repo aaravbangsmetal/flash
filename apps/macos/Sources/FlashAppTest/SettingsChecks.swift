@@ -19,6 +19,7 @@ enum SettingsChecks {
         registry.add("settings.brain-probe") { try checkBrainProbe() }
         registry.add("settings.brain-setup") { try await checkBrainSetup() }
         registry.add("settings.permissions") { try await checkPermissions() }
+        registry.add("settings.session-permission-order") { try checkSessionPermissionOrder() }
         registry.add("settings.about-and-voice") { try checkAboutAndVoice() }
 
         let pageSize = CGSize(width: 560, height: 760)
@@ -535,6 +536,72 @@ enum SettingsChecks {
         pollTask.cancel()
         try expectSetting(pollModel.state(for: .microphone) == .granted, "polling turns the row green")
         try expectSetting(PermissionSnapshot.allGranted.state(for: .speechRecognition) == .granted, "all granted")
+    }
+
+    /// Session start asks Microphone, then Speech Recognition, then
+    /// Accessibility, each at most once, and names a missing one.
+    private static func checkSessionPermissionOrder() throws {
+        try expectSetting(
+            SessionPermissions.requestOrder == [.microphone, .speechRecognition, .accessibility],
+            "request order"
+        )
+        var snapshot = PermissionSnapshot(
+            accessibility: .notDetermined,
+            screenRecording: .notDetermined,
+            microphone: .notDetermined,
+            speechRecognition: .notDetermined
+        )
+        var requested: Set<PermissionKind> = []
+        var asked: [PermissionKind] = []
+        // Simulate the user allowing each prompt as it appears.
+        while case .request(let kind) = SessionPermissions.next(in: snapshot, requested: requested) {
+            asked.append(kind)
+            requested.insert(kind)
+            switch kind {
+            case .microphone: snapshot.microphone = .granted
+            case .speechRecognition: snapshot.speechRecognition = .granted
+            case .accessibility: snapshot.accessibility = .granted
+            case .screenRecording: snapshot.screenRecording = .granted
+            }
+            try expectSetting(asked.count <= 3, "asked too many times")
+        }
+        try expectSetting(asked == [.microphone, .speechRecognition, .accessibility], "asked in order: \(asked)")
+        try expectSetting(
+            SessionPermissions.next(in: snapshot, requested: requested) == .ready,
+            "ready once all three are granted; Screen Recording isn't required"
+        )
+
+        // A denied microphone is reported, and nothing after it is asked.
+        snapshot.microphone = .denied
+        try expectSetting(
+            SessionPermissions.next(in: snapshot, requested: []) == .missing(.microphone),
+            "denied microphone is missing"
+        )
+        // Accessibility after its prompt is still not trusted: report it, don't prompt again.
+        snapshot.microphone = .granted
+        snapshot.accessibility = .denied
+        try expectSetting(
+            SessionPermissions.next(in: snapshot, requested: [.accessibility]) == .missing(.accessibility),
+            "accessibility pending in System Settings is missing"
+        )
+        snapshot.accessibility = .notDetermined
+        try expectSetting(
+            SessionPermissions.next(in: snapshot, requested: [.accessibility]) == .missing(.accessibility),
+            "a prompt is shown at most once per session"
+        )
+
+        for kind in PermissionKind.allCases {
+            let notice = SessionPermissions.notice(for: kind)
+            try expectSetting(notice.contains("System Settings"), "\(kind) notice says where")
+        }
+        try expectSetting(SessionPermissions.notice(for: .microphone).contains("Microphone"), "names the microphone")
+        try expectSetting(SessionPermissions.notice(for: .accessibility).contains("Accessibility"), "names accessibility")
+
+        // Accessibility and Screen Recording have no "not asked" state of their own.
+        try expectSetting(PermissionState(trusted: true, prompted: false) == .granted, "trusted is granted")
+        try expectSetting(PermissionState(trusted: true, prompted: true) == .granted, "trusted after prompt")
+        try expectSetting(PermissionState(trusted: false, prompted: false) == .notDetermined, "never prompted asks")
+        try expectSetting(PermissionState(trusted: false, prompted: true) == .denied, "prompted and untrusted opens Settings")
     }
 
     // MARK: About, voices and history
