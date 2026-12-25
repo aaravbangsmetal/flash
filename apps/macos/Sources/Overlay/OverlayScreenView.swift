@@ -101,7 +101,7 @@ public struct OverlayStageView: View {
                 ) {
                     CursorLabelView(
                         text: label,
-                        reduceTransparency: reduceTransparency || opaqueSurfaces
+                        increasedContrast: contrast == .increased
                     )
                     .opacity(frame.opacity)
                 }
@@ -135,16 +135,19 @@ enum OverlayCanvas {
                 width: frame.diameter,
                 height: frame.diameter
             )
-            let accent = SystemColorName.accent.color
-            context.fill(
-                Path(ellipseIn: rect),
-                with: .color(accent.opacity(frame.opacity * Tokens.Cursor.rippleFillOpacity))
-            )
+            // The pointer's look: a dark ring inside a white border, over a
+            // faint dark fill, so the click reads on light and dark content.
+            let ink = OverlayCanvas.pointerFill(increasedContrast: increasedContrast)
+            let ring = Path(ellipseIn: rect)
+            let stroke = Tokens.Cursor.rippleStroke * contrastScale
+            let border = Tokens.Cursor.border * contrastScale
+            context.fill(ring, with: .color(ink.opacity(frame.opacity * Tokens.Cursor.rippleFillOpacity)))
             context.stroke(
-                Path(ellipseIn: rect),
-                with: .color(accent.opacity(frame.opacity)),
-                style: StrokeStyle(lineWidth: Tokens.Cursor.rippleStroke * contrastScale)
+                ring,
+                with: .color(Color.white.opacity(frame.opacity)),
+                style: StrokeStyle(lineWidth: stroke + border * 2)
             )
+            context.stroke(ring, with: .color(ink.opacity(frame.opacity)), style: StrokeStyle(lineWidth: stroke))
         }
 
         for mark in contents.marks {
@@ -169,9 +172,15 @@ enum OverlayCanvas {
         }
     }
 
-    /// The pointer: accent fill, a white outline drawn inside the silhouette
-    /// so the tip stays exactly on the hotspot, and a soft shadow that lifts
-    /// it off light and dark content alike.
+    /// The pointer's near-black fill: pure black lifted slightly toward
+    /// white, the same in light and dark mode. Increase Contrast uses pure black.
+    static func pointerFill(increasedContrast: Bool) -> Color {
+        increasedContrast ? .black : Color.black.mix(with: .white, by: Tokens.Cursor.fillLift)
+    }
+
+    /// The pointer: a near-black fill inside a crisp white border drawn
+    /// outside the silhouette, so it reads on dark content, and a soft shadow
+    /// so it lifts off light content. The fill's tip stays on the hotspot.
     static func drawPointer(
         at tip: CGPoint,
         side: CGFloat,
@@ -180,7 +189,7 @@ enum OverlayCanvas {
         in context: inout GraphicsContext
     ) {
         let shape = Path(CursorShape.path(size: side, origin: tip))
-        let outline = Tokens.Cursor.outline * OverlayStyle.contrastScale(increased: increasedContrast)
+        let border = Tokens.Cursor.border * OverlayStyle.contrastScale(increased: increasedContrast)
         var shadowed = context
         shadowed.opacity = opacity
         shadowed.addFilter(
@@ -192,14 +201,14 @@ enum OverlayCanvas {
             )
         )
         shadowed.drawLayer { layer in
-            layer.fill(shape, with: .color(SystemColorName.accent.color))
-            var rim = layer
-            rim.clip(to: shape)
-            rim.stroke(
+            // A centred stroke twice the border wide; the fill then covers
+            // its inner half, leaving exactly `border` outside the silhouette.
+            layer.stroke(
                 shape,
                 with: .color(Color.white),
-                style: StrokeStyle(lineWidth: outline * 2, lineJoin: .round)
+                style: StrokeStyle(lineWidth: border * 2, lineJoin: .round)
             )
+            layer.fill(shape, with: .color(pointerFill(increasedContrast: increasedContrast)))
         }
     }
 
@@ -310,23 +319,39 @@ struct OnScreenTextCard: View {
     }
 }
 
+/// The label next to the pointer, in the pointer's own look: a dark capsule
+/// with a white hairline and white text, the same in light and dark mode.
 struct CursorLabelView: View {
     let text: String
-    let reduceTransparency: Bool
+    let increasedContrast: Bool
 
     var body: some View {
         Text(text)
             .font(.callout)
             .fontWeight(.medium)
-            .foregroundStyle(.primary)
+            .foregroundStyle(Color.white)
             .lineLimit(1)
             .padding(.horizontal, Tokens.Spacing.m)
             .padding(.vertical, Tokens.Spacing.xs)
-            .overlayGlass(
-                .regular,
-                shape: Capsule(),
-                reduceTransparency: reduceTransparency
+            .background {
+                Capsule(style: .continuous)
+                    .fill(OverlayCanvas.pointerFill(increasedContrast: increasedContrast))
+            }
+            .overlay {
+                Capsule(style: .continuous)
+                    .strokeBorder(
+                        Color.white,
+                        lineWidth: Tokens.Cursor.labelHairline
+                            * OverlayStyle.contrastScale(increased: increasedContrast)
+                    )
+            }
+            .compositingGroup()
+            .shadow(
+                color: Color.black.opacity(Tokens.Cursor.shadowOpacity),
+                radius: Tokens.Cursor.shadowRadius,
+                y: Tokens.Cursor.shadowOffset
             )
+            .environment(\.colorScheme, .dark)
     }
 }
 
