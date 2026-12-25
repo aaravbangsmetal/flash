@@ -244,7 +244,7 @@ public final class VoiceController: NSObject, InterruptibleVoiceIO, AVSpeechSynt
         guard let continuation = self.continuation else {
             throw VoiceError.noStream
         }
-        let tapState = AudioTapState(
+        let tapBlock = AudioTap.block(
             converter: converter,
             outputFormat: analyzerFormat,
             inputSampleRate: inputFormat.sampleRate,
@@ -263,10 +263,9 @@ public final class VoiceController: NSObject, InterruptibleVoiceIO, AVSpeechSynt
         inputNode.installTap(
             onBus: 0,
             bufferSize: bufferSize,
-            format: inputFormat
-        ) { buffer, _ in
-            tapState.process(buffer)
-        }
+            format: inputFormat,
+            block: tapBlock
+        )
         tapInstalled = true
         _ = engine.mainMixerNode
         engine.prepare()
@@ -312,10 +311,9 @@ public final class VoiceController: NSObject, InterruptibleVoiceIO, AVSpeechSynt
         case .authorized:
             return true
         case .notDetermined:
-            return await withCheckedContinuation { continuation in
-                AVCaptureDevice.requestAccess(for: .audio) { granted in
-                    continuation.resume(returning: granted)
-                }
+            // The handler runs on a system queue; see CallbackBridge.
+            return await CallbackBridge.value { done in
+                AVCaptureDevice.requestAccess(for: .audio, completionHandler: done)
             }
         case .denied, .restricted:
             return false
@@ -329,11 +327,10 @@ public final class VoiceController: NSObject, InterruptibleVoiceIO, AVSpeechSynt
         case .authorized:
             return true
         case .notDetermined:
-            return await withCheckedContinuation { continuation in
-                SFSpeechRecognizer.requestAuthorization { status in
-                    continuation.resume(returning: status == .authorized)
-                }
+            let status = await CallbackBridge.value { done in
+                SFSpeechRecognizer.requestAuthorization(done)
             }
+            return status == .authorized
         case .denied, .restricted:
             return false
         @unknown default:
@@ -420,6 +417,31 @@ private enum VoiceError: Error {
     case noInputFormat
     case noConverter
     case noStream
+}
+
+/// Builds the mic tap. `AVAudioNodeTapBlock` is not `@Sendable`, so a closure
+/// written inside the main-actor `VoiceController` would inherit main-actor
+/// isolation and trap on the audio thread's first buffer under Swift 6. This
+/// builds it in a nonisolated context instead.
+public enum AudioTap {
+    public static func block(
+        converter: AVAudioConverter,
+        outputFormat: AVAudioFormat,
+        inputSampleRate: Double,
+        continuation: AsyncStream<AnalyzerInput>.Continuation,
+        onLevels: @escaping @Sendable ([Float], TimeInterval, TimeInterval) -> Void
+    ) -> AVAudioNodeTapBlock {
+        let state = AudioTapState(
+            converter: converter,
+            outputFormat: outputFormat,
+            inputSampleRate: inputSampleRate,
+            continuation: continuation,
+            onLevels: onLevels
+        )
+        return { @Sendable buffer, _ in
+            state.process(buffer)
+        }
+    }
 }
 
 /// Runs on the audio thread. It computes short RMS windows for barge-in and

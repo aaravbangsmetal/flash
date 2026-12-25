@@ -126,3 +126,24 @@ Format: **context**, **decision**, **consequences**.
   - Test connection works now, without changing the protocol or C ABI.
   - During a connection test the key passes through the app's Settings code instead of only the core. It is still stored only in the Keychain and never sent anywhere except that provider.
   - A follow-up protocol PR should expose the core's model list, after which the app-side probe and this decision can be deleted.
+
+## D15. Provider-safe tool names on the wire
+
+- **Context:** The tool catalog names tools with dots (`app.open`, `screen.read`). OpenAI-compatible and Anthropic tool names must match `^[a-zA-Z0-9_-]{1,64}$`, so every request that listed tools was rejected. Anthropic also rejects `oneOf`, `anyOf` and `allOf` at the top level of a tool's `input_schema`.
+- **Decision:** The protocol and the app keep the dotted names. Only the engines translate: requests and history use the wire name (dots become underscores, `app_open`), and streamed tool calls are mapped back through the catalog before they reach the session, the gate or the app. `app.open`'s schema says "name or bundle_id" in its description instead of a top-level `oneOf`; the app's handler still rejects both or neither.
+- **Consequences:**
+  - The C ABI, `docs/protocol.md` and the app's tool registry are unchanged.
+  - Catalog names must stay unique after the mapping; a catalog test checks every name fits the provider rule and maps back.
+  - A model that answers with a dotted name is still accepted.
+
+## D16. Turn limits and fallbacks in the session
+
+- **Context:** The logic audit (#29) found turns that never ended or ended silently: a model that kept calling tools, an instant request whose tool failed ("start a timer" read as `app.open`), and interrupts that left a confirmation able to run later.
+- **Decision:**
+  - A turn may make at most 40 tool calls. Past that the session fails the turn like any other brain failure (`brain_failed`, one line said) and goes back to listening.
+  - When an instant request's tool fails, and macOS or a permission didn't block it, the request goes to the model if a brain is set up. Without a brain, Flash says what it couldn't do.
+  - `permission_missing` and `blocked_by_os` results are said once per turn and raised as `error` events, as [behaviour](behaviour.md#when-something-goes-wrong) asks.
+  - An interrupt cancels the engine's turn but keeps its conversation. Confirmations and tool calls from a replaced turn are dropped; their late results are ignored without an error.
+- **Consequences:**
+  - The cap is a constant in the core, not a setting, so it can't be raised by a model or a style request.
+  - A rare long task could hit 40 calls. The failed turn drops the engine, so the next request starts a fresh conversation.

@@ -124,4 +124,10 @@ public enum ToolLimits {
     public static let waitPollMilliseconds = 100
     public static let maxWaitPolls = 50
     public static let maxClickCount = 3
+    /// `app.open` waits up to 3 s for the app to come to the front.
+    public static let activationPollMilliseconds = 50
+    public static let maxActivationPolls = 60
+    /// `screen.read` waits up to 1 s for a just-opened app's window.
+    public static let windowPollMilliseconds = 100
+    public static let maxWindowPolls = 10
 }

@@ -77,7 +77,7 @@ fn style() -> Value {
     json!({
         "type": "object",
         "properties": {
-            "size": {"enum": ["s", "m", "l", "xl"]},
+            "size": {"type": "string", "enum": ["s", "m", "l", "xl"]},
             "color": {"type": "string"}
         },
         "additionalProperties": false
@@ -155,7 +155,7 @@ fn specs() -> Vec<ToolSpec> {
                 "type": "object",
                 "properties": {
                     "target": target(),
-                    "button": {"enum": ["left", "right", "middle"]},
+                    "button": {"type": "string", "enum": ["left", "right", "middle"]},
                     "count": {"type": "integer", "minimum": 1}
                 },
                 "required": ["target"]
@@ -222,14 +222,16 @@ fn specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "app.open",
-            description: "Open an app by name or bundle identifier.",
+            description: "Open an app and bring it to the front. Give name or bundle_id, not both.",
+            // Exactly one of the two is required. Providers reject `oneOf` at
+            // the top of a tool schema, so the description says it instead
+            // and the app checks it.
             args_schema: json!({
                 "type": "object",
                 "properties": {
-                    "name": {"type": "string"},
-                    "bundle_id": {"type": "string"}
-                },
-                "oneOf": [{"required": ["name"]}, {"required": ["bundle_id"]}]
+                    "name": {"type": "string", "description": "The app's name, such as the one in the Dock."},
+                    "bundle_id": {"type": "string", "description": "Use instead of name when known."}
+                }
             }),
             safety: SafetyCategory::Act,
             instant: vec![
@@ -276,7 +278,7 @@ fn specs() -> Vec<ToolSpec> {
                 "type": "object",
                 "properties": {
                     "id": {"type": "string"},
-                    "kind": {"enum": ["arrow", "circle", "box", "highlight", "text"]},
+                    "kind": {"type": "string", "enum": ["arrow", "circle", "box", "highlight", "text"]},
                     "at": target(),
                     "to": target(),
                     "text": {"type": "string"},
@@ -341,6 +343,23 @@ pub fn spec(name: &str) -> Option<&'static ToolSpec> {
 
 pub fn names() -> Vec<&'static str> {
     catalog().iter().map(|spec| spec.name).collect()
+}
+
+/// The name a provider sees for a tool. OpenAI-compatible and Anthropic tool
+/// names only allow letters, digits, `_` and `-`, so `app.open` goes out as
+/// `app_open`.
+pub fn wire_name(name: &str) -> String {
+    name.replace('.', "_")
+}
+
+/// Maps a tool name a provider sent back to the catalog name. The catalog
+/// name itself is accepted too; anything else is returned unchanged so the
+/// gate can deny it as unknown.
+pub fn from_wire(name: &str) -> String {
+    catalog()
+        .iter()
+        .find(|spec| spec.name == name || wire_name(spec.name) == name)
+        .map_or_else(|| name.to_owned(), |spec| spec.name.to_owned())
 }
 
 /// A short human label for a call, shown in a notch step.
@@ -419,6 +438,39 @@ mod tests {
                 spec.name
             );
             assert!(!spec.description.is_empty(), "{}", spec.name);
+        }
+    }
+
+    #[test]
+    fn wire_names_fit_provider_rules_and_map_back() {
+        for spec in catalog() {
+            let wire = wire_name(spec.name);
+            assert!(!wire.is_empty() && wire.len() <= 64, "{wire}");
+            assert!(
+                wire.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-'),
+                "{wire}"
+            );
+            assert_eq!(from_wire(&wire), spec.name);
+            assert_eq!(from_wire(spec.name), spec.name);
+        }
+        let unique: BTreeSet<String> = catalog().iter().map(|s| wire_name(s.name)).collect();
+        assert_eq!(unique.len(), catalog().len());
+        assert_eq!(wire_name("ui.set_value"), "ui_set_value");
+        assert_eq!(from_wire("made_up"), "made_up");
+    }
+
+    #[test]
+    fn schemas_have_no_top_level_combinators() {
+        // Anthropic rejects oneOf, anyOf and allOf at the top of input_schema.
+        for spec in catalog() {
+            for key in ["oneOf", "anyOf", "allOf"] {
+                assert!(
+                    spec.args_schema.get(key).is_none(),
+                    "{} has {key}",
+                    spec.name
+                );
+            }
         }
     }
 

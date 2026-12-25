@@ -2,12 +2,49 @@ import AppKit
 import Foundation
 import Shared
 
-/// `app.open`: open an app by name or bundle identifier through NSWorkspace.
+/// `app.open`: open an app by name or bundle identifier through NSWorkspace,
+/// then wait until it is frontmost. The model usually calls `screen.read`
+/// next, and that reads whatever app is in front, so returning before the
+/// new app arrives would describe the wrong window.
 @MainActor
 public final class AppOpenTool: ToolHandling {
     public let name = "app.open"
 
-    public init() {}
+    /// Opens the app at a URL and returns its process.
+    public typealias Launcher = @MainActor (URL) async throws -> Int32
+    public typealias Resolver = @MainActor (_ name: String?, _ bundleID: String?) async -> URL?
+
+    private let resolve: Resolver
+    private let launch: Launcher
+    private let frontmostPID: @MainActor () -> Int32?
+    private let sleeper: ToolSleeper
+
+    public init(
+        resolve: Resolver? = nil,
+        launch: Launcher? = nil,
+        frontmostPID: (@MainActor () -> Int32?)? = nil,
+        sleeper: ToolSleeper = .live
+    ) {
+        self.resolve = resolve ?? { name, bundleID in
+            if let bundleID {
+                return AppLocator.url(forBundleID: bundleID)
+            }
+            if let name {
+                return await AppLocator.url(forName: name)
+            }
+            return nil
+        }
+        self.launch = launch ?? { url in
+            let configuration = NSWorkspace.OpenConfiguration()
+            configuration.activates = true
+            let app = try await NSWorkspace.shared.openApplication(at: url, configuration: configuration)
+            return app.processIdentifier
+        }
+        self.frontmostPID = frontmostPID ?? {
+            NSWorkspace.shared.frontmostApplication?.processIdentifier
+        }
+        self.sleeper = sleeper
+    }
 
     public func run(args: JSONObject) async -> ToolResult {
         let name = args["name"]?.stringValue
@@ -21,25 +58,26 @@ public final class AppOpenTool: ToolHandling {
         guard (name != nil) != (bundleID != nil) else {
             return .badArguments("give exactly one of name or bundle_id")
         }
-        let url: URL?
-        if let bundleID {
-            url = AppLocator.url(forBundleID: bundleID)
-        } else if let name {
-            url = await AppLocator.url(forName: name)
-        } else {
-            url = nil
-        }
-        guard let url else {
+        guard let url = await resolve(name, bundleID) else {
             return .badArguments("app not found")
         }
+        let pid: Int32
         do {
-            _ = try await NSWorkspace.shared.openApplication(
-                at: url,
-                configuration: NSWorkspace.OpenConfiguration()
-            )
-            return ToolResult(ok: true)
+            pid = try await launch(url)
         } catch {
             return .failure(.badMessage, message: "could not open app")
         }
+        for _ in 0..<ToolLimits.maxActivationPolls {
+            if frontmostPID() == pid {
+                return ToolResult(ok: true)
+            }
+            await sleeper.sleep(.milliseconds(ToolLimits.activationPollMilliseconds))
+        }
+        if frontmostPID() == pid {
+            return ToolResult(ok: true)
+        }
+        // It opened, but macOS kept another app in front. Say so, so the
+        // model doesn't act on the wrong window.
+        return ToolResult(ok: true, output: .string("opened, but another app is still in front"))
     }
 }

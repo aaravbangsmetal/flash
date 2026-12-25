@@ -273,7 +273,8 @@ fn openai_streams_tool_calls_then_continues_after_results() {
         .iter()
         .map(|tool| tool["function"]["name"].as_str().expect("name"))
         .collect();
-    assert_eq!(tool_names, vec!["app.open", "screen.read"]);
+    // Providers only accept [A-Za-z0-9_-] in tool names.
+    assert_eq!(tool_names, vec!["app_open", "screen_read"]);
     let first_messages = first["messages"].as_array().expect("messages");
     assert_eq!(first_messages.len(), 2);
     assert_eq!(first_messages[0]["role"], "system");
@@ -294,7 +295,9 @@ fn openai_streams_tool_calls_then_continues_after_results() {
     assert_eq!(calls.len(), 2);
     assert_eq!(calls[0]["id"], "call_open");
     assert_eq!(calls[1]["id"], "call_read");
+    assert_eq!(calls[0]["function"]["name"], "app_open");
     assert_eq!(messages[3]["tool_call_id"], "call_open");
+    assert_eq!(messages[3]["content"], "ok");
     assert_eq!(messages[4]["tool_call_id"], "call_read");
     assert_eq!(messages[4]["content"], "{\"text\":\"#1 window Notes\"}");
 }
@@ -367,7 +370,7 @@ fn anthropic_streams_tool_use_then_continues_after_results() {
     assert!(
         first["system"][0]["text"]
             .as_str()
-            .is_some_and(|text| text.contains("app.open"))
+            .is_some_and(|text| text.contains("app_open"))
     );
     assert_eq!(first["tools"].as_array().expect("tools").len(), 2);
     assert_eq!(

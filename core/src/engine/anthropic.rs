@@ -1,7 +1,7 @@
 //! Anthropic messages engine: streaming tool use, prompt caching on the fixed
 //! prefix, and `/v1/models` for the provider's model list.
 
-use crate::catalog::ToolSpec;
+use crate::catalog::{self, ToolSpec};
 use crate::engine::config::{anthropic_root, api_key, validate_common};
 use crate::engine::http::{HttpRequest, Transport};
 use crate::engine::models::ModelsPage;
@@ -159,7 +159,7 @@ pub(crate) fn message_request(
 
 fn tool_definition(spec: &ToolSpec) -> Value {
     json!({
-        "name": spec.name,
+        "name": catalog::wire_name(spec.name),
         "description": spec.description,
         "input_schema": spec.args_schema,
     })
@@ -191,7 +191,7 @@ fn render_messages(history: &[HistoryItem]) -> Vec<Value> {
                         json!({
                             "type": "tool_use",
                             "id": call.id,
-                            "name": call.name,
+                            "name": catalog::wire_name(&call.name),
                             "input": call.args,
                         }),
                     );
@@ -432,7 +432,11 @@ impl AnthropicStreamParser {
                     .filter(Value::is_object)
             };
             if let Some(args) = args {
-                out.push(EngineEvent::ToolCall(ToolCall { id, name, args }));
+                out.push(EngineEvent::ToolCall(ToolCall {
+                    id,
+                    name: catalog::from_wire(&name),
+                    args,
+                }));
             }
         }
     }
@@ -473,7 +477,7 @@ fn try_emit_tool(
     *emitted = true;
     out.push(EngineEvent::ToolCall(ToolCall {
         id: id.to_owned(),
-        name: name.to_owned(),
+        name: catalog::from_wire(name),
         args: value,
     }));
 }
@@ -718,11 +722,11 @@ mod tests {
         assert_eq!(system[0]["type"], "text");
         let system_text = system[0]["text"].as_str().expect("system text");
         assert!(system_text.contains("You are Flash"));
-        assert!(system_text.contains("app.open"));
+        assert!(system_text.contains("app_open"));
         assert_eq!(system[0]["cache_control"]["type"], "ephemeral");
         let definitions = body["tools"].as_array().expect("tools");
         assert_eq!(definitions.len(), 2);
-        assert_eq!(definitions[0]["name"], "app.open");
+        assert_eq!(definitions[0]["name"], "app_open");
         assert_eq!(
             definitions[0]["input_schema"],
             catalog::spec("app.open").expect("spec").args_schema
@@ -738,11 +742,14 @@ mod tests {
         assert_eq!(messages[1]["content"][0]["type"], "text");
         assert_eq!(messages[1]["content"][1]["type"], "tool_use");
         assert_eq!(messages[1]["content"][1]["id"], "toolu_1");
+        assert_eq!(messages[1]["content"][1]["name"], "app_open");
         assert_eq!(messages[1]["content"][1]["input"], json!({"name": "Notes"}));
         assert_eq!(messages[2]["role"], "user");
         assert_eq!(messages[2]["content"][0]["type"], "tool_result");
         assert_eq!(messages[2]["content"][0]["tool_use_id"], "toolu_1");
         assert_eq!(messages[2]["content"][0]["is_error"], false);
+        // An empty result would be an empty text block, which the API rejects.
+        assert_eq!(messages[2]["content"][0]["content"], "ok");
         assert_eq!(messages[2]["content"][1]["type"], "text");
         assert_eq!(messages[2]["content"][1]["text"], "now read it");
     }

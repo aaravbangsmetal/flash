@@ -132,7 +132,7 @@ pub unsafe extern "C" fn flash_core_send(
     };
     let rejected = match serde_json::from_slice::<Inbound>(bytes) {
         Ok(message) => Command::Message(message),
-        Err(err) => Command::Rejected(err.to_string()),
+        Err(err) => Command::Rejected(rejection_reason(&err)),
     };
     let accepted = matches!(rejected, Command::Message(_));
     let sender = match core.sender.lock() {
@@ -141,6 +141,19 @@ pub unsafe extern "C" fn flash_core_send(
     };
     let queued = sender.as_ref().is_some_and(|tx| tx.send(rejected).is_ok());
     if queued && accepted { 0 } else { -1 }
+}
+
+/// Why a message was rejected, safe for logs. serde's own text can quote the
+/// offending value, which may be what the user said, so only its category and
+/// position are kept.
+fn rejection_reason(err: &serde_json::Error) -> String {
+    let kind = match err.classify() {
+        serde_json::error::Category::Io => "unreadable",
+        serde_json::error::Category::Syntax => "not valid JSON",
+        serde_json::error::Category::Data => "not a known message",
+        serde_json::error::Category::Eof => "incomplete JSON",
+    };
+    format!("{kind} at line {} column {}", err.line(), err.column())
 }
 
 /// Frees a core. No callback runs after this returns.
@@ -331,6 +344,30 @@ mod tests {
         assert_eq!(events[5]["type"], "error");
         assert_eq!(events[5]["code"], "bad_message");
 
+        unsafe { flash_core_free(core) };
+    }
+
+    #[test]
+    fn rejections_never_quote_the_message() {
+        let mut recorder = Recorder::new();
+        let core = core_with(&mut recorder);
+        assert_eq!(
+            send(
+                core,
+                r#"{"type":"user.final","text":7,"secret words":"private"}"#
+            ),
+            -1
+        );
+        assert_eq!(
+            send(core, r#"{"type":"session.stop","reason":"private words"}"#),
+            -1
+        );
+        let events = json_events(&recorder.wait_for(2));
+        for event in &events {
+            assert_eq!(event["code"], "bad_message");
+            let message = event["message"].as_str().expect("message");
+            assert!(!message.contains("private"), "{message}");
+        }
         unsafe { flash_core_free(core) };
     }
 

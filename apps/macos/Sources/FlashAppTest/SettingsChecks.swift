@@ -189,11 +189,22 @@ enum SettingsChecks {
         }
         try expectSetting(brain.kind == .anthropic, "brain kind")
         try expectSetting(brain.model == "claude-test", "brain model")
-        try expectSetting(brain.baseURL == "https://api.anthropic.com/", "brain base URL")
+        // The base URL field belongs to OpenAI-compatible brains; a stored one
+        // must not carry another provider's key to that address.
+        try expectSetting(brain.baseURL == nil, "anthropic brain took the stored base URL")
         try expectSetting(brain.apiKey == "sk-ant-test", "brain key")
         let debug = String(describing: brain)
         try expectSetting(!debug.contains("sk-ant-test"), "debug leaked the key")
         try expectSetting(debug.contains("<redacted>"), "debug did not redact the key")
+
+        SettingsKeys.defaultBrainKind.write(.openaiCompatible, to: defaults)
+        SettingsKeys.baseURL.write(" http://localhost:11434/v1 ", to: defaults)
+        try expectSetting(
+            settings.currentBrain()?.baseURL == "http://localhost:11434/v1",
+            "openai-compatible brain lost its base URL"
+        )
+        SettingsKeys.defaultBrainKind.write(.anthropic, to: defaults)
+        try expectSetting(settings.currentBrain()?.baseURL == nil, "switching provider kept the base URL")
 
         SettingsKeys.controlMode.write(.takeover, to: defaults)
         SettingsKeys.blockedApps.write(["Mail"], to: defaults)

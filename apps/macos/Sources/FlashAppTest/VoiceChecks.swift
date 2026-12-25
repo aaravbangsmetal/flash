@@ -1,4 +1,7 @@
+import AVFoundation
 import Foundation
+import Shared
+import Speech
 import Voice
 
 /// P1.3 voice checks: pure parsers and detectors on synthetic streams. No mic,
@@ -11,6 +14,81 @@ enum VoiceChecks {
         registry.add("voice.audio-level") { try checkAudioLevel() }
         registry.add("voice.barge-in") { try checkBargeIn() }
         registry.add("voice.speech-activity") { try checkSpeechActivity() }
+        registry.add("voice.tap-block-runs-off-main") { try await checkTapBlockOffMain() }
+        registry.add("voice.callback-bridge-any-thread") { try await checkCallbackBridge() }
+    }
+
+    // MARK: Audio thread isolation
+
+    /// The mic tap runs on the audio thread. Under Swift 6 a tap closure that
+    /// inherited the main actor traps on its first buffer; this calls the real
+    /// tap block from a background queue with a synthetic buffer, so a
+    /// regression crashes this check instead of the live app.
+    private static func checkTapBlockOffMain() async throws {
+        guard let input = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1),
+              let output = AVAudioFormat(
+                  commonFormat: .pcmFormatInt16,
+                  sampleRate: 16_000,
+                  channels: 1,
+                  interleaved: true
+              ),
+              let converter = AVAudioConverter(from: input, to: output),
+              let buffer = AVAudioPCMBuffer(pcmFormat: input, frameCapacity: 4_800),
+              let samples = buffer.floatChannelData
+        else {
+            throw CheckFailure("could not build audio formats")
+        }
+        buffer.frameLength = 4_800
+        for index in 0..<Int(buffer.frameLength) {
+            samples[0][index] = Float(sin(Double(index) * 2 * .pi * 440 / 48_000) * 0.2)
+        }
+        let (stream, continuation) = AsyncStream<AnalyzerInput>.makeStream()
+        let levels = LevelLog()
+        let block = AudioTap.block(
+            converter: converter,
+            outputFormat: output,
+            inputSampleRate: input.sampleRate,
+            continuation: continuation,
+            onLevels: { values, frameDuration, _ in
+                levels.record(count: values.count, peak: values.max() ?? 0, frameDuration: frameDuration)
+            }
+        )
+        let when = AVAudioTime(sampleTime: 0, atRate: input.sampleRate)
+        let sendable = UncheckedBuffer(buffer: buffer, tap: block)
+        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+            DispatchQueue.global(qos: .userInitiated).async {
+                try? expectOffMain()
+                sendable.tap(sendable.buffer, when)
+                continuation.finish()
+                done.resume()
+            }
+        }
+        var fed: [AnalyzerInput] = []
+        for await item in stream {
+            fed.append(item)
+        }
+        let recorded = levels.snapshot()
+        try expect(recorded.count == 1, "tap reported levels \(recorded.count) times")
+        // 4,800 frames at 48 kHz is 100 ms: five 20 ms windows.
+        try expect(recorded.first?.count == 5, "expected 5 windows of 20 ms, got \(recorded.first?.count ?? 0)")
+        try expect((recorded.first?.peak ?? 0) > 0.1, "sine level too low")
+        try expect(fed.count == 1, "analyzer got \(fed.count) buffers")
+        try expect(fed.first?.bufferStartTime?.seconds == 0, "first buffer should start at zero")
+    }
+
+    /// Permission handlers run on system queues. The bridge must resume from
+    /// any thread without assuming the main actor.
+    private static func checkCallbackBridge() async throws {
+        let granted = await CallbackBridge.value { (done: @escaping @Sendable (Bool) -> Void) in
+            DispatchQueue.global().async {
+                done(!Thread.isMainThread)
+            }
+        }
+        try expect(granted, "the handler did not run off the main thread")
+        let status = await CallbackBridge.value { (done: @escaping @Sendable (Int) -> Void) in
+            Thread.detachNewThread { done(7) }
+        }
+        try expect(status == 7, "bridge returned \(status)")
     }
 
     // MARK: SpeechChunker
@@ -326,5 +404,43 @@ enum VoiceChecks {
         if !condition {
             throw CheckFailure(message())
         }
+    }
+}
+
+private func expectOffMain() throws {
+    if Thread.isMainThread {
+        throw CheckFailure("tap ran on the main thread")
+    }
+}
+
+/// Lets the check hand one buffer to the background queue that plays the
+/// audio thread; nothing else touches it meanwhile.
+/// Carries the buffer and the SDK's non-Sendable tap type onto the queue the
+/// way AVAudioEngine hands them to its own audio thread.
+private struct UncheckedBuffer: @unchecked Sendable {
+    let buffer: AVAudioPCMBuffer
+    let tap: AVAudioNodeTapBlock
+}
+
+private final class LevelLog: @unchecked Sendable {
+    struct Entry {
+        let count: Int
+        let peak: Float
+        let frameDuration: TimeInterval
+    }
+
+    private let lock = NSLock()
+    private var entries: [Entry] = []
+
+    func record(count: Int, peak: Float, frameDuration: TimeInterval) {
+        lock.lock()
+        entries.append(Entry(count: count, peak: peak, frameDuration: frameDuration))
+        lock.unlock()
+    }
+
+    func snapshot() -> [Entry] {
+        lock.lock()
+        defer { lock.unlock() }
+        return entries
     }
 }

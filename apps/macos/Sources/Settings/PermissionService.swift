@@ -3,6 +3,7 @@ import ApplicationServices
 import AVFoundation
 import CoreGraphics
 import Foundation
+import Shared
 import Speech
 
 /// The four system permissions Flash needs before a session can run.
@@ -153,16 +154,13 @@ public final class SystemPermissionService: PermissionService {
         case .screenRecording:
             _ = CGRequestScreenCaptureAccess()
         case .microphone:
-            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-                AVCaptureDevice.requestAccess(for: .audio) { _ in
-                    continuation.resume()
-                }
+            // Both handlers run on system queues; see CallbackBridge.
+            _ = await CallbackBridge.value { done in
+                AVCaptureDevice.requestAccess(for: .audio, completionHandler: done)
             }
         case .speechRecognition:
-            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-                SFSpeechRecognizer.requestAuthorization { _ in
-                    continuation.resume()
-                }
+            _ = await CallbackBridge.value { done in
+                SFSpeechRecognizer.requestAuthorization(done)
             }
         }
     }
