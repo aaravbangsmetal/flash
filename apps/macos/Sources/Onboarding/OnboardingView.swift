@@ -12,7 +12,7 @@ public struct OnboardingView<PermissionsStep: View, BrainStep: View>: View {
     private let onRevealNotch: @MainActor () -> Void
 
     @State private var flow: OnboardingFlow
-    @State private var revealedNotch = false
+    @State private var revealTrigger = OnboardingRevealTrigger()
     @Environment(\.dismissWindow) private var dismissWindow
     @Environment(\.openSettings) private var openSettings
 
@@ -42,8 +42,10 @@ public struct OnboardingView<PermissionsStep: View, BrainStep: View>: View {
             alignment: .topLeading
         )
         .task(id: flow.step) {
-            guard flow.step == .welcome, !revealedNotch else { return }
-            revealedNotch = true
+            guard revealTrigger.shouldReveal(
+                step: flow.step,
+                completed: SettingsKeys.onboardingCompleted.read()
+            ) else { return }
             onRevealNotch()
         }
     }
