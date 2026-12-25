@@ -63,11 +63,12 @@ public struct SettingsView: View {
         coreVersion: String = "",
         sectionRequest: SettingsSection? = nil,
         sectionRequestGeneration: Int = 0,
+        brainProbe: (any BrainModelProbing)? = nil,
         onSettingsChanged: @escaping @MainActor () -> Void = {}
     ) {
         self.init(
             model: SettingsModel(onChange: onSettingsChanged),
-            brain: BrainSetupModel(onChange: onSettingsChanged),
+            brain: BrainSetupModel(probe: brainProbe, onChange: onSettingsChanged),
             coreVersion: coreVersion,
             permissionService: SystemPermissionService(),
             voiceCatalog: SystemVoiceCatalog(),

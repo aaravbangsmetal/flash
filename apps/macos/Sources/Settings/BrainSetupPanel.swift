@@ -11,9 +11,10 @@ public struct BrainSetupPanel: View {
 
     public init(
         model: BrainSetupModel? = nil,
+        probe: (any BrainModelProbing)? = nil,
         onChange: @escaping @MainActor () -> Void = {}
     ) {
-        let resolved = model ?? BrainSetupModel(onChange: onChange)
+        let resolved = model ?? BrainSetupModel(probe: probe, onChange: onChange)
         self.model = resolved
         _showAllModels = State(initialValue: !resolved.models.isEmpty)
     }
@@ -46,7 +47,7 @@ public struct BrainSetupPanel: View {
                 Text("Provider")
             }
 
-            if model.kind != .codex {
+            if model.showsAPIKeyField {
                 Section {
                     if model.hasStoredKey {
                         LabeledContent("API key") {

@@ -511,6 +511,9 @@ public final class AppCoordinator {
         case .audio:
             // P2.1: live engines play PCM audio through Voice.
             break
+        case .brainModels, .speechTranscript, .speechAudio:
+            // Answers to the caller that asked (Settings, Voice; P2.8).
+            break
         case .confirm(let id, let text, let target):
             Task { [weak self] in
                 guard let self else { return }

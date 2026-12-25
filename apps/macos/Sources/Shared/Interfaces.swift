@@ -177,3 +177,118 @@ public protocol BrainSettingsProviding: AnyObject {
     /// The behaviour settings as a `config.settings` object.
     func currentSettings() -> JSONObject
 }
+
+/// A safe reason a provider request failed (docs/protocol.md › Provider
+/// errors). It never carries provider text, a URL or a key.
+public enum ProviderErrorCode: String, Codable, Sendable, CaseIterable {
+    case missingKey = "missing_key"
+    case invalidKey = "invalid_key"
+    case invalidUrl = "invalid_url"
+    case insecureUrl = "insecure_url"
+    case noProvider = "no_provider"
+    case unsupported
+    case badRequest = "bad_request"
+    case tooLarge = "too_large"
+    case unauthorized
+    case providerError = "provider_error"
+    case unreachable
+    case timeout
+    case badResponse = "bad_response"
+    case failed
+}
+
+/// Why a provider request failed, with the HTTP status when the provider
+/// answered with an error.
+public struct ProviderFailure: Equatable, Sendable {
+    public let code: ProviderErrorCode
+    public let status: Int?
+
+    public init(code: ProviderErrorCode, status: Int? = nil) {
+        self.code = code
+        self.status = status
+    }
+}
+
+/// Lists the models a provider offers for Test connection. The app's probe
+/// asks the core (`brain.models`); tests substitute a stub.
+@MainActor
+public protocol BrainModelProbing {
+    func models(for config: BrainConfigMessage) async throws -> [String]
+}
+
+/// Why Test connection failed. Messages never contain the key or headers.
+public enum BrainProbeError: Error, Equatable, Sendable {
+    case unsupportedProvider
+    case missingKey
+    case invalidKey
+    case invalidBaseURL
+    case insecureBaseURL
+    case unauthorized(Int?)
+    case server(Int?)
+    case unreachable
+    case timeout
+    case badResponse
+    case failed
+
+    public init(failure: ProviderFailure) {
+        switch failure.code {
+        case .missingKey:
+            self = .missingKey
+        case .invalidKey:
+            self = .invalidKey
+        case .invalidUrl:
+            self = .invalidBaseURL
+        case .insecureUrl:
+            self = .insecureBaseURL
+        case .noProvider, .unsupported:
+            self = .unsupportedProvider
+        case .unauthorized:
+            self = .unauthorized(failure.status)
+        case .providerError:
+            self = .server(failure.status)
+        case .unreachable:
+            self = .unreachable
+        case .timeout:
+            self = .timeout
+        case .badResponse:
+            self = .badResponse
+        case .badRequest, .tooLarge, .failed:
+            self = .failed
+        }
+    }
+
+    public var message: String {
+        switch self {
+        case .unsupportedProvider:
+            "This provider's models aren't available yet."
+        case .missingKey:
+            "Add an API key first."
+        case .invalidKey:
+            "The key contains characters an HTTP header can't carry."
+        case .invalidBaseURL:
+            "The base URL isn't a valid address."
+        case .insecureBaseURL:
+            "Use https, or localhost for a local server."
+        case .unauthorized(let status):
+            if let status {
+                "The provider rejected the key (HTTP \(status))."
+            } else {
+                "The provider rejected the key."
+            }
+        case .server(let status):
+            if let status {
+                "The provider returned an error (HTTP \(status))."
+            } else {
+                "The provider returned an error."
+            }
+        case .unreachable:
+            "Couldn't reach the provider. Check your connection and the base URL."
+        case .timeout:
+            "The provider took too long to answer."
+        case .badResponse:
+            "The provider's answer didn't look like a model list."
+        case .failed:
+            "The connection test failed."
+        }
+    }
+}

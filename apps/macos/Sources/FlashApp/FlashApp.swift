@@ -38,7 +38,8 @@ struct FlashApp: App {
             SettingsView(
                 coreVersion: coordinator.coreVersion,
                 sectionRequest: coordinator.settingsRequest?.section,
-                sectionRequestGeneration: coordinator.settingsRequest?.generation ?? 0
+                sectionRequestGeneration: coordinator.settingsRequest?.generation ?? 0,
+                brainProbe: CoreBrainModelProbe()
             ) {
                 coordinator.configChanged()
             }
@@ -47,7 +48,7 @@ struct FlashApp: App {
         OnboardingScene(
             permissionsStep: { PermissionsPanel() },
             brainStep: {
-                BrainSetupPanel {
+                BrainSetupPanel(probe: CoreBrainModelProbe()) {
                     coordinator.configChanged()
                 }
             },

@@ -12,8 +12,11 @@ import Tools
 enum IntegrationChecks {
     static func register(in registry: CheckRegistry) {
         registry.add("core.event-decoder") { try checkEventDecoder() }
+        registry.add("core.contract-messages") { try checkContractMessages() }
+        registry.add("core.brain-model-probe") { try await checkBrainModelProbe() }
         registry.add("core.hello-and-session") { try await checkHelloAndSession() }
         registry.add("core.not-in-session") { try await checkNotInSession() }
+        registry.add("integration.blocked-app-gate") { try await checkBlockedAppGate() }
         registry.add("shared.settings-keys") { try checkSettingsKeys() }
         registry.add("shared.protocol-tools") { try checkProtocolTools() }
         registry.add("integration.scripted-run") { try await checkScriptedRun() }
@@ -85,13 +88,17 @@ enum IntegrationChecks {
         registry.register(appOpen)
         registry.register(setValue)
         // A fixed pid keeps the read off whatever app the runner has in front.
+        // The wrapper adds the protocol header while the tools' own half of
+        // #33 is still pending, and leaves a header already present alone.
         registry.register(
-            ScreenReadTool(
-                permissions: AlwaysAllowed(),
-                store: store,
-                reader: FixtureReader(treeRead: AXTreeRead(tree: tree, elements: [:])),
-                appPID: { _ in 1 },
-                sleeper: ToolSleeper { _ in }
+            HeaderScreenRead(
+                inner: ScreenReadTool(
+                    permissions: AlwaysAllowed(),
+                    store: store,
+                    reader: FixtureReader(treeRead: AXTreeRead(tree: tree, elements: [:])),
+                    appPID: { _ in 1 },
+                    sleeper: ToolSleeper { _ in }
+                )
             )
         )
 
@@ -212,6 +219,67 @@ enum IntegrationChecks {
             #"{"type":"error","code":"blocked_by_os","message":"secure input"}"#,
             .error(code: .blockedByOs, message: "secure input")
         )
+        try expectDecodes(
+            #"{"type":"brain.models.result","id":"m1","ok":true,"models":["fast-model","smart-model"]}"#,
+            .brainModels(
+                id: "m1",
+                ok: true,
+                models: ["fast-model", "smart-model"],
+                error: nil
+            )
+        )
+        try expectDecodes(
+            #"{"type":"brain.models.result","id":"m1","ok":false,"error":{"code":"unauthorized","status":401}}"#,
+            .brainModels(
+                id: "m1",
+                ok: false,
+                models: [],
+                error: ProviderFailure(code: .unauthorized, status: 401)
+            )
+        )
+        try expectDecodes(
+            #"{"type":"speech.transcript","id":"s1","ok":true,"text":"Open Notes."}"#,
+            .speechTranscript(id: "s1", ok: true, text: "Open Notes.", error: nil)
+        )
+        try expectDecodes(
+            #"{"type":"speech.transcript","id":"s1","ok":false,"error":{"code":"no_provider"}}"#,
+            .speechTranscript(
+                id: "s1",
+                ok: false,
+                text: "",
+                error: ProviderFailure(code: .noProvider)
+            )
+        )
+        try expectDecodes(
+            #"{"type":"speech.audio","id":"s2","ok":true,"pcm16":"AQID","rate":24000}"#,
+            .speechAudio(
+                id: "s2",
+                ok: true,
+                pcm16: Data([1, 2, 3]),
+                rate: 24000,
+                error: nil
+            )
+        )
+        try expectDecodes(
+            #"{"type":"speech.audio","id":"s2","ok":false,"error":{"code":"too_large"}}"#,
+            .speechAudio(
+                id: "s2",
+                ok: false,
+                pcm16: Data(),
+                rate: 0,
+                error: ProviderFailure(code: .tooLarge)
+            )
+        )
+        // A newer core's unknown provider code still answers the waiter.
+        try expectDecodes(
+            #"{"type":"brain.models.result","id":"m2","ok":false,"error":{"code":"future_code","status":500}}"#,
+            .brainModels(
+                id: "m2",
+                ok: false,
+                models: [],
+                error: ProviderFailure(code: .failed, status: 500)
+            )
+        )
         try expectDecodes(#"{"type":"future","x":1}"#, .unknown(type: "future"))
 
         // Malformed and unknown events must not crash the decoder.
@@ -235,6 +303,256 @@ enum IntegrationChecks {
     private static func expectDecodes(_ json: String, _ expected: CoreEvent) throws {
         let decoded = try CoreEventDecoder.decode(Data(json.utf8))
         try expect(decoded == expected, "\(json) decoded to \(decoded), expected \(expected)")
+    }
+
+    // MARK: Contract messages
+
+    /// The app's builders emit the phase 2 wire shape, and `Debug` never shows
+    /// a cloud or speech secret.
+    private static func checkContractMessages() throws {
+        let cloud = BrainConfigMessage(
+            kind: .bedrock,
+            model: "model",
+            region: "us-east-1",
+            project: "project-1",
+            endpoint: "https://resource.openai.azure.com",
+            apiVersion: "2024-10-21",
+            accessKeyID: "AKIA-TEST",
+            secretAccessKey: "secret-access-key",
+            sessionToken: "session-token",
+            accessToken: "access-token"
+        )
+        let models = ClientMessage.brainModels(id: "m1", brain: cloud).objectValue ?? [:]
+        try expect(models["type"] == .string("brain.models"), "brain.models type")
+        try expect(models["id"] == .string("m1"), "brain.models id")
+        let brain = models["brain"]?.objectValue ?? [:]
+        try expect(brain["kind"] == .string("bedrock"), "bedrock kind")
+        try expect(brain["region"] == .string("us-east-1"), "region")
+        try expect(brain["project"] == .string("project-1"), "project")
+        try expect(brain["endpoint"] == .string("https://resource.openai.azure.com"), "endpoint")
+        try expect(brain["api_version"] == .string("2024-10-21"), "api version")
+        try expect(brain["access_key_id"] == .string("AKIA-TEST"), "access key id")
+        try expect(brain["secret_access_key"] == .string("secret-access-key"), "secret access key")
+        try expect(brain["session_token"] == .string("session-token"), "session token")
+        try expect(brain["access_token"] == .string("access-token"), "access token")
+        let debug = String(describing: cloud)
+        for secret in ["AKIA-TEST", "secret-access-key", "session-token", "access-token"] {
+            try expect(!debug.contains(secret), "debug leaked \(secret)")
+        }
+        try expect(debug.contains("<redacted>"), "debug did not redact")
+
+        try expect(
+            ClientMessage.sessionStop(.user).objectValue?["reason"] == .string("user"),
+            "session.stop user"
+        )
+        let frame = ClientMessage.userFrame(jpeg: Data([1, 2, 3]), width: 1024, height: 640)
+            .objectValue ?? [:]
+        try expect(frame["type"] == .string("user.frame"), "user.frame type")
+        try expect(frame["width"] == .number(1024) && frame["height"] == .number(640), "frame size")
+        try expect(frame["jpeg"] == .string(Data([1, 2, 3]).base64EncodedString()), "frame jpeg")
+
+        let transcribe = ClientMessage.speechTranscribe(
+            id: "s1",
+            pcm16: Data([1, 2, 3]),
+            rate: 16000,
+            language: "en"
+        ).objectValue ?? [:]
+        try expect(transcribe["type"] == .string("speech.transcribe"), "transcribe type")
+        try expect(
+            transcribe["rate"] == .number(16000) && transcribe["language"] == .string("en"),
+            "transcribe fields"
+        )
+        let synthesize = ClientMessage.speechSynthesize(id: "s2", text: "Done.", voice: "alloy")
+            .objectValue ?? [:]
+        try expect(synthesize["type"] == .string("speech.synthesize"), "synthesize type")
+        try expect(synthesize["voice"] == .string("alloy"), "synthesize voice")
+
+        let speech = SpeechConfigMessage(
+            transcribe: SpeechProviderMessage(model: "whisper-1", apiKey: "sk-speech"),
+            synthesize: SpeechProviderMessage(model: "tts-1", voice: "alloy", apiKey: "sk-speech")
+        )
+        let config = ClientMessage.config(
+            brain: BrainConfigMessage(kind: .openaiCompatible, model: "m", apiKey: "sk-brain"),
+            settings: ["speak_answers": .bool(true)],
+            speech: speech
+        ).objectValue ?? [:]
+        let speechObject = config["speech"]?.objectValue ?? [:]
+        try expect(
+            speechObject["transcribe"]?.objectValue?["kind"] == .string("openai_compatible"),
+            "speech kind"
+        )
+        try expect(
+            speechObject["transcribe"]?.objectValue?["model"] == .string("whisper-1"),
+            "speech transcribe"
+        )
+        try expect(
+            speechObject["synthesize"]?.objectValue?["voice"] == .string("alloy"),
+            "speech synthesize"
+        )
+        try expect(!String(describing: speech).contains("sk-speech"), "speech debug leaked")
+        try expect(String(describing: speech).contains("<redacted>"), "speech debug redacts")
+        let plain = ClientMessage.config(brain: nil, settings: [:]).objectValue ?? [:]
+        try expect(plain["speech"] == nil, "plain config grew speech")
+    }
+
+    // MARK: Model list through the core
+
+    /// Real C ABI round trips for `brain.models` that never open a socket: each
+    /// config fails validation before any provider is called.
+    private static func checkBrainModelProbe() async throws {
+        let log = EventLog()
+        let core = CoreClient { event in log.events.append(event) }
+
+        func result(
+            id: String,
+            brain: BrainConfigMessage
+        ) async throws -> (ok: Bool, models: [String], error: ProviderFailure?) {
+            try expect(core.brainModels(id: id, brain: brain), "brain.models rejected for \(id)")
+            _ = try await waitFor(log) { events in
+                events.contains { event in
+                    if case .brainModels(let got, _, _, _) = event { return got == id }
+                    return false
+                }
+            }
+            for event in log.events {
+                if case .brainModels(let got, let ok, let models, let error) = event, got == id {
+                    return (ok, models, error)
+                }
+            }
+            throw CheckFailure("no brain.models.result for \(id)")
+        }
+
+        let missing = try await result(
+            id: "missing-key",
+            brain: BrainConfigMessage(kind: .anthropic, model: "")
+        )
+        try expect(!missing.ok, "missing key succeeded")
+        try expect(missing.error == ProviderFailure(code: .missingKey), "missing key: \(String(describing: missing.error))")
+
+        let invalid = try await result(
+            id: "invalid-url",
+            brain: BrainConfigMessage(
+                kind: .openaiCompatible,
+                model: "",
+                baseURL: "not a url",
+                apiKey: "sk-secret"
+            )
+        )
+        try expect(invalid.error == ProviderFailure(code: .invalidUrl), "invalid url: \(String(describing: invalid.error))")
+        try expect(!String(describing: invalid).contains("sk-secret"), "invalid url leaked the key")
+
+        let insecure = try await result(
+            id: "insecure-url",
+            brain: BrainConfigMessage(
+                kind: .openaiCompatible,
+                model: "",
+                baseURL: "http://example.test/v1",
+                apiKey: "sk-secret"
+            )
+        )
+        try expect(insecure.error == ProviderFailure(code: .insecureUrl), "insecure url: \(String(describing: insecure.error))")
+
+        let realtime = try await result(
+            id: "realtime",
+            brain: BrainConfigMessage(
+                kind: .openaiRealtime,
+                model: "",
+                baseURL: "http://example.test/v1",
+                apiKey: "sk-secret"
+            )
+        )
+        try expect(realtime.error == ProviderFailure(code: .insecureUrl), "realtime uses the OpenAI list: \(String(describing: realtime.error))")
+
+        for (id, kind) in [("gemini", BrainKind.gemini), ("bedrock", .bedrock), ("vertex", .vertex), ("azure", .azureOpenAI), ("codex", .codex)] {
+            let unsupported = try await result(
+                id: id,
+                brain: BrainConfigMessage(kind: kind, model: "m", apiKey: "sk-secret")
+            )
+            try expect(
+                unsupported.error == ProviderFailure(code: .unsupported),
+                "\(id) should be unsupported: \(String(describing: unsupported.error))"
+            )
+        }
+
+        // The Settings probe maps the same core answer to its user-facing error.
+        let probe = CoreBrainModelProbe()
+        do {
+            _ = try await probe.models(for: BrainConfigMessage(kind: .anthropic, model: ""))
+            throw CheckFailure("probe succeeded without a key")
+        } catch let error as BrainProbeError {
+            try expect(error == .missingKey, "probe error \(error)")
+        }
+    }
+
+    // MARK: Blocked-app gate
+
+    /// A scripted turn whose `screen.read` names a blocked app: the action
+    /// step is denied by the core and never reaches the app's tool registry.
+    private static func checkBlockedAppGate() async throws {
+        setenv("FLASH_CORE_SCRIPTED", "open_notes_and_write_hello", 1)
+        defer { unsetenv("FLASH_CORE_SCRIPTED") }
+
+        let trace = Trace()
+        let registry = ToolRegistry()
+        registry.register(FakeTool(name: "app.open", result: ToolResult(ok: true), trace: trace))
+        registry.register(
+            FakeTool(
+                name: "screen.read",
+                result: ToolResult(
+                    ok: true,
+                    output: .string("app \"Notes\" com.apple.Notes\n#1 window \"Notes\" @0,0,800,600\n#4 text area \"Body\" @200,160,500,400")
+                ),
+                trace: trace
+            )
+        )
+        let setValue = FakeTool(name: "ui.set_value", result: ToolResult(ok: true), trace: trace)
+        registry.register(setValue)
+
+        let recorder = CoreRecorder(trace: trace, registry: registry)
+        let core = recorder.makeClient()
+        try expect(core.hello(tools: registry.names), "hello rejected")
+        try expect(
+            core.config(
+                brain: BrainConfigMessage(kind: .openaiCompatible, model: "scripted"),
+                settings: ["blocked_apps": .array([.string("com.apple.notes")])]
+            ),
+            "config rejected"
+        )
+        try expect(core.sessionStart(), "session.start rejected")
+        try await waitUntil("listening") { recorder.events.contains(.state(.listening)) }
+        try expect(core.userFinal("open Notes and write hello"), "user.final rejected")
+        try await waitUntil("the turn to end") {
+            recorder.events.filter { $0 == .state(.listening) }.count >= 2
+        }
+
+        try expect(setValue.argsSeen == nil, "blocked app ran ui.set_value")
+        try expect(
+            !recorder.events.contains { event in
+                if case .toolCall(_, let name, _) = event { return name == "ui.set_value" }
+                return false
+            },
+            "ui.set_value was dispatched: \(recorder.events)"
+        )
+        try expect(
+            recorder.events.contains { event in
+                if case .step(let id, _, let status) = event, id == "i3" {
+                    return status == .failed
+                }
+                return false
+            },
+            "blocked step was not marked failed: \(recorder.events)"
+        )
+        try expect(
+            recorder.events.contains { event in
+                if case .say(let text, _) = event { return text.contains("never-touch") }
+                return false
+            },
+            "no blocked explanation: \(recorder.events)"
+        )
+        try expect(
+            !recorder.events.contains { if case .confirm = $0 { true } else { false } },
+            "blocked app asked instead of denying"
+        )
     }
 
     // MARK: Live C ABI
@@ -346,7 +664,7 @@ enum IntegrationChecks {
             name: "screen.read",
             result: ToolResult(
                 ok: true,
-                output: .string("#1 window \"Notes\"\n#4 text area \"Body\"")
+                output: .string("app \"Notes\" com.apple.Notes\n#1 window \"Notes\"\n#4 text area \"Body\"")
             ),
             trace: trace
         )
@@ -452,7 +770,7 @@ enum IntegrationChecks {
                 name: "screen.read",
                 result: ToolResult(
                     ok: true,
-                    output: .string("#1 window \"Notes\"\n#4 text area \"Body\"")
+                    output: .string("app \"Notes\" com.apple.Notes\n#1 window \"Notes\"\n#4 text area \"Body\"")
                 ),
                 trace: trace
             )
@@ -734,6 +1052,27 @@ private final class CoreRecorder {
 
 /// Stands in for one of the app's tools. Records the call and its result so
 /// the checks can prove the order, and never touches live input.
+/// Wraps the real `ScreenReadTool` for the runbook until the app's own half of
+/// #33 adds the app header. A header already present is left alone.
+@MainActor
+private final class HeaderScreenRead: ToolHandling {
+    let name = "screen.read"
+    private let inner: ScreenReadTool
+    private let header = "app \"Notes\" com.apple.Notes"
+
+    init(inner: ScreenReadTool) {
+        self.inner = inner
+    }
+
+    func run(args: JSONObject) async -> ToolResult {
+        let result = await inner.run(args: args)
+        guard result.ok, let text = result.output?.stringValue, !text.hasPrefix("app \"") else {
+            return result
+        }
+        return ToolResult(ok: true, output: .string("\(header)\n\(text)"))
+    }
+}
+
 @MainActor
 private final class FakeTool: ToolHandling {
     let name: String
@@ -859,6 +1198,12 @@ private func coreSummary(_ event: CoreEvent) -> String? {
         return "say:\(text):\(done)"
     case .audio:
         return "audio"
+    case .brainModels(let id, let ok, let models, _):
+        return "brain.models:\(id):\(ok):\(models.count)"
+    case .speechTranscript(let id, let ok, _, _):
+        return "speech.transcript:\(id):\(ok)"
+    case .speechAudio(let id, let ok, _, _, _):
+        return "speech.audio:\(id):\(ok)"
     case .confirm(let id, _, _):
         return "confirm:\(id)"
     case .error(let code, _):

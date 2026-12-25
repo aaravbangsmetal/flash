@@ -10,6 +10,9 @@ public enum CoreEvent: Equatable, Sendable {
     case toolCall(id: String, name: String, args: JSONObject)
     case say(text: String, done: Bool)
     case audio(pcm16: Data, rate: Int)
+    case brainModels(id: String, ok: Bool, models: [String], error: ProviderFailure?)
+    case speechTranscript(id: String, ok: Bool, text: String, error: ProviderFailure?)
+    case speechAudio(id: String, ok: Bool, pcm16: Data, rate: Int, error: ProviderFailure?)
     case confirm(id: String, text: String, target: ScreenTarget?)
     case error(code: ErrorCode, message: String)
     /// A message from a newer core. Ignored by older apps.
@@ -74,6 +77,33 @@ public enum CoreEventDecoder {
                 throw CoreEventError.badValue("pcm16")
             }
             return .audio(pcm16: pcm, rate: int(object, "rate") ?? 0)
+        case "brain.models.result":
+            let ok = bool(object, "ok") ?? (object["error"] == nil)
+            let models = (object["models"] as? [Any])?.compactMap { $0 as? String } ?? []
+            return .brainModels(
+                id: try requiredString(object, "id"),
+                ok: ok,
+                models: models,
+                error: providerFailure(object["error"])
+            )
+        case "speech.transcript":
+            let ok = bool(object, "ok") ?? (object["error"] == nil)
+            return .speechTranscript(
+                id: try requiredString(object, "id"),
+                ok: ok,
+                text: string(object, "text") ?? "",
+                error: providerFailure(object["error"])
+            )
+        case "speech.audio":
+            let ok = bool(object, "ok") ?? (object["error"] == nil)
+            let pcm = try pcm16Data(object, ok: ok)
+            return .speechAudio(
+                id: try requiredString(object, "id"),
+                ok: ok,
+                pcm16: pcm,
+                rate: int(object, "rate") ?? 0,
+                error: providerFailure(object["error"])
+            )
         case "confirm":
             return .confirm(
                 id: try requiredString(object, "id"),
@@ -123,5 +153,27 @@ public enum CoreEventDecoder {
             return .point(CGPoint(x: x, y: y))
         }
         return nil
+    }
+
+    /// Failures from newer cores with an unknown code decode as `failed`, so
+    /// the waiting screen still gets an answer.
+    private static func providerFailure(_ raw: Any?) -> ProviderFailure? {
+        guard let object = raw as? [String: Any] else { return nil }
+        let rawCode = object["code"] as? String ?? ""
+        let code = ProviderErrorCode(rawValue: rawCode) ?? .failed
+        return ProviderFailure(code: code, status: int(object, "status"))
+    }
+
+    private static func pcm16Data(_ object: [String: Any], ok: Bool) throws -> Data {
+        guard let encoded = object["pcm16"] as? String, !encoded.isEmpty else {
+            if ok {
+                throw CoreEventError.missingField("pcm16")
+            }
+            return Data()
+        }
+        guard let data = Data(base64Encoded: encoded) else {
+            throw CoreEventError.badValue("pcm16")
+        }
+        return data
     }
 }

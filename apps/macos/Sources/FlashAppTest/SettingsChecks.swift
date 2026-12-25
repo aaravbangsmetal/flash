@@ -247,129 +247,63 @@ enum SettingsChecks {
     // MARK: Model probe
 
     private static func checkBrainProbe() throws {
-        let openAI = BrainConfigMessage(
-            kind: .openaiCompatible,
-            model: "",
-            baseURL: "https://openrouter.ai/api/v1/",
-            apiKey: "sk-secret"
+        let unauthorized = BrainProbeError(
+            failure: ProviderFailure(code: .unauthorized, status: 401)
         )
-        let openAIRequest = try BrainProbeEndpoint.request(for: openAI)
+        try expectSetting(unauthorized == .unauthorized(401), "401 maps to unauthorized")
+        try expectSetting(unauthorized.message.contains("401"), "message names the status")
         try expectSetting(
-            openAIRequest.url?.absoluteString == "https://openrouter.ai/api/v1/models",
-            "OpenAI-compatible URL \(String(describing: openAIRequest.url))"
-        )
-        try expectSetting(openAIRequest.httpMethod == "GET", "method")
-        try expectSetting(openAIRequest.value(forHTTPHeaderField: "Authorization") == "Bearer sk-secret", "auth header")
-        try expectSetting(openAIRequest.url?.absoluteString.contains("sk-secret") == false, "key in URL")
-        try expectSetting(openAIRequest.timeoutInterval == Tokens.Brains.testTimeout, "timeout")
-
-        let defaultOpenAI = try BrainProbeEndpoint.request(
-            for: BrainConfigMessage(kind: .openaiCompatible, model: "", baseURL: nil, apiKey: "sk")
+            BrainProbeError(failure: ProviderFailure(code: .providerError, status: 503))
+                .message.contains("503"),
+            "server message names the status"
         )
         try expectSetting(
-            defaultOpenAI.url?.absoluteString == "https://api.openai.com/v1/models",
-            "default OpenAI URL"
-        )
-
-        let localRequest = try BrainProbeEndpoint.request(
-            for: BrainConfigMessage(
-                kind: .openaiCompatible,
-                model: "",
-                baseURL: "http://localhost:11434/v1",
-                apiKey: nil
-            )
+            BrainProbeError(failure: ProviderFailure(code: .missingKey)) == .missingKey,
+            "missing key"
         )
         try expectSetting(
-            localRequest.url?.absoluteString == "http://localhost:11434/v1/models",
-            "local URL"
-        )
-        try expectSetting(localRequest.value(forHTTPHeaderField: "Authorization") == nil, "local auth header")
-
-        let anthropicRequest = try BrainProbeEndpoint.request(
-            for: BrainConfigMessage(kind: .anthropic, model: "", apiKey: "sk-ant")
+            BrainProbeError(failure: ProviderFailure(code: .invalidKey)) == .invalidKey,
+            "invalid key"
         )
         try expectSetting(
-            anthropicRequest.url?.absoluteString == "https://api.anthropic.com/v1/models?limit=1000",
-            "Anthropic URL"
-        )
-        try expectSetting(anthropicRequest.value(forHTTPHeaderField: "x-api-key") == "sk-ant", "Anthropic key header")
-        try expectSetting(
-            anthropicRequest.value(forHTTPHeaderField: "anthropic-version") == "2023-06-01",
-            "Anthropic version header"
-        )
-
-        let geminiRequest = try BrainProbeEndpoint.request(
-            for: BrainConfigMessage(kind: .gemini, model: "", apiKey: "gemini-secret")
+            BrainProbeError(failure: ProviderFailure(code: .invalidUrl)) == .invalidBaseURL,
+            "invalid URL"
         )
         try expectSetting(
-            geminiRequest.url?.absoluteString == "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000",
-            "Gemini URL"
-        )
-        try expectSetting(geminiRequest.value(forHTTPHeaderField: "x-goog-api-key") == "gemini-secret", "Gemini key header")
-        try expectSetting(geminiRequest.url?.absoluteString.contains("gemini-secret") == false, "Gemini key in URL")
-
-        try expectProbeError(.missingKey) {
-            _ = try BrainProbeEndpoint.request(
-                for: BrainConfigMessage(kind: .openaiCompatible, model: "", baseURL: nil, apiKey: nil)
-            )
-        }
-        try expectProbeError(.missingKey) {
-            _ = try BrainProbeEndpoint.request(
-                for: BrainConfigMessage(kind: .anthropic, model: "", apiKey: "  ")
-            )
-        }
-        try expectProbeError(.insecureBaseURL) {
-            _ = try BrainProbeEndpoint.request(
-                for: BrainConfigMessage(
-                    kind: .openaiCompatible,
-                    model: "",
-                    baseURL: "http://example.com/v1",
-                    apiKey: "sk"
-                )
-            )
-        }
-        try expectProbeError(.invalidBaseURL) {
-            _ = try BrainProbeEndpoint.request(
-                for: BrainConfigMessage(kind: .openaiCompatible, model: "", baseURL: "not a url", apiKey: "sk")
-            )
-        }
-        try expectProbeError(.unsupportedProvider) {
-            _ = try BrainProbeEndpoint.request(
-                for: BrainConfigMessage(kind: .codex, model: "")
-            )
-        }
-
-        let openAIFixture = Data(
-            #"{"object":"list","data":[{"id":"gpt-5","object":"model"},{"id":"gpt-5-mini","object":"model"},{"id":"gpt-5","object":"model"},{"id":"  ","object":"model"}]}"#.utf8
+            BrainProbeError(failure: ProviderFailure(code: .insecureUrl)) == .insecureBaseURL,
+            "insecure URL"
         )
         try expectSetting(
-            try BrainProbeEndpoint.models(from: openAIFixture, kind: .openaiCompatible) == ["gpt-5", "gpt-5-mini"],
-            "OpenAI fixture parse"
-        )
-        let anthropicFixture = Data(
-            #"{"data":[{"type":"model","id":"claude-sonnet-4-5","display_name":"Claude Sonnet 4.5"},{"type":"model","id":"claude-haiku-4-5","display_name":"Claude Haiku 4.5"}],"has_more":false}"#.utf8
+            BrainProbeError(failure: ProviderFailure(code: .unsupported)) == .unsupportedProvider,
+            "unsupported"
         )
         try expectSetting(
-            try BrainProbeEndpoint.models(from: anthropicFixture, kind: .anthropic)
-                == ["claude-haiku-4-5", "claude-sonnet-4-5"],
-            "Anthropic fixture parse"
-        )
-        let geminiFixture = Data(
-            #"{"models":[{"name":"models/gemini-2.5-pro"},{"name":"models/gemini-2.5-flash"}]}"#.utf8
+            BrainProbeError(failure: ProviderFailure(code: .noProvider)) == .unsupportedProvider,
+            "no provider"
         )
         try expectSetting(
-            try BrainProbeEndpoint.models(from: geminiFixture, kind: .gemini) == ["gemini-2.5-flash", "gemini-2.5-pro"],
-            "Gemini fixture parse"
+            BrainProbeError(failure: ProviderFailure(code: .unreachable)) == .unreachable,
+            "unreachable"
         )
         try expectSetting(
-            try BrainProbeEndpoint.models(from: Data(#"{"data":[]}"#.utf8), kind: .openaiCompatible).isEmpty,
-            "empty fixture"
+            BrainProbeError(failure: ProviderFailure(code: .timeout)) == .timeout,
+            "timeout"
         )
-        try expectProbeError(.badResponse) {
-            _ = try BrainProbeEndpoint.models(from: Data("not json".utf8), kind: .openaiCompatible)
-        }
-        try expectProbeError(.badResponse) {
-            _ = try BrainProbeEndpoint.models(from: Data(#"{"models":[]}"#.utf8), kind: .anthropic)
+        try expectSetting(
+            BrainProbeError(failure: ProviderFailure(code: .badResponse)) == .badResponse,
+            "bad response"
+        )
+        try expectSetting(
+            BrainProbeError(failure: ProviderFailure(code: .tooLarge)) == .failed,
+            "unknown failure"
+        )
+        for error in [
+            BrainProbeError.unsupportedProvider, .missingKey, .invalidKey, .invalidBaseURL,
+            .insecureBaseURL, .unauthorized(401), .unauthorized(nil), .server(500), .server(nil),
+            .unreachable, .timeout, .badResponse, .failed,
+        ] {
+            try expectSetting(!error.message.isEmpty, "empty message for \(error)")
+            try expectSetting(!error.message.contains("sk-"), "message leaked a key: \(error.message)")
         }
     }
 
@@ -655,15 +589,6 @@ enum SettingsChecks {
         let info = AppInfo(version: "1.2.3", build: "45")
         try expectSetting(info.version == "1.2.3" && info.build == "45", "app info")
         try expectSetting(!AppInfo.current.version.isEmpty, "current app version")
-    }
-
-    private static func expectProbeError(_ expected: BrainProbeError, _ body: () throws -> Void) throws {
-        do {
-            try body()
-            throw CheckFailure("expected \(expected)")
-        } catch let error as BrainProbeError {
-            try expectSetting(error == expected, "expected \(expected), got \(error)")
-        }
     }
 }
 
