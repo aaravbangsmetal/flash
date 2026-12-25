@@ -77,6 +77,11 @@ Phase 0 creates `Design/Tokens.swift` with the tokens below. Add new tokens here
 | `notch.earWidth` | Extra width on each side while listening |
 | `notch.cardWidth`, `notch.cardMaxHeight` | Expanded card |
 | `notch.cornerRadius` | Bottom corners of the notch shape |
+| `notch.pillWidth`, `notch.pillHeight` | Floating pill where there is no notch |
+| `notch.morphDuration` | Matched-geometry morph between states |
+| `notch.contentFade`, `notch.contentDelay` | Content fade once the shape leads |
+| `notch.levelBarWidth`, `notch.levelBarHeight` | Voice level bars |
+| `notch.shimmerWidth`, `notch.shimmerHeight`, `notch.shimmerDuration` | Thinking shimmer |
 | `cursor.size`, `cursor.labelGap` | Flash's cursor |
 | `cursor.flightMin`, `cursor.flightMax` | Flight duration range |
 | `marks.stroke`, `marks.lifetime` | Drawings |
