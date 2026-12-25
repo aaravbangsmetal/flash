@@ -5,10 +5,11 @@ import Foundation
 import Overlay
 import Shared
 import SwiftUI
+import Tools
 
 /// P1.2: coordinate conversion across displays, cursor flight and fades,
 /// ripples, marks, text cards, the overlay window contract and the
-/// `cursor.point` / `draw.*` tool handlers.
+/// `cursor.point` / `draw.*` tool catalog driving the presenter end to end.
 @MainActor
 enum OverlayChecks {
     static func register(in registry: CheckRegistry) {
@@ -20,7 +21,7 @@ enum OverlayChecks {
         registry.add("overlay.cursor-and-ripple") { try checkCursorAndRipple() }
         registry.add("overlay.window-spec") { try checkWindowSpec() }
         registry.add("overlay.presenter-across-displays") { try await checkPresenter() }
-        registry.add("overlay.tool-handlers") { try await checkToolHandlers() }
+        registry.add("overlay.tool-catalog-wiring") { try await checkToolCatalogWiring() }
 
         registry.addSurface("overlay-cursor") {
             AnyView(OverlayPreviewView(mode: .marks))
@@ -1049,135 +1050,149 @@ enum OverlayChecks {
         try expect(model.contents.cursor.frame(at: Date()) == nil, "hide hides the cursor")
     }
 
-    // MARK: Tool handlers
+    // MARK: Tool catalog wiring
 
-    private static func checkToolHandlers() async throws {
-        let recorder = RecordingOverlay()
-        let registry = ToolRegistry()
-        OverlayTools.register(in: registry, overlay: recorder)
-        try expect(
-            Set(registry.names) == ["cursor.point", "draw.mark", "draw.edit", "draw.erase"],
-            "registered tools were \(registry.names)"
+    /// The real `FlashTools` catalog drives a real `OverlayPresenter` (with
+    /// injected screens and no windows) for all four overlay tools.
+    private static func checkToolCatalogWiring() async throws {
+        let main = OverlayScreen(
+            displayID: 1,
+            frame: CGRect(x: 0, y: 0, width: 1440, height: 900),
+            scale: 2
         )
+        let right = OverlayScreen(
+            displayID: 2,
+            frame: CGRect(x: 1440, y: 0, width: 1280, height: 800),
+            scale: 2
+        )
+        let model = OverlayModel()
+        let presenter = OverlayPresenter(
+            model: model,
+            screensProvider: { [main, right] },
+            primaryHeightProvider: { 900 },
+            reduceMotion: { false },
+            resolveElement: { reference in
+                reference == "#12" ? CGPoint(x: 24, y: 36) : nil
+            }
+        )
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("flash-overlay-checks-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let registry = ToolRegistry()
+        FlashTools.registerAll(
+            in: registry,
+            overlay: presenter,
+            screenshotStore: ScreenshotStore(directory: directory)
+        )
+        for name in ["cursor.point", "draw.mark", "draw.edit", "draw.erase"] {
+            try expect(registry.names.contains(name), "catalog includes \(name)")
+        }
 
-        // cursor.point with a point target and a label.
+        // cursor.point to a global point on the second display, with a label.
         let pointed = await registry.run(
             name: "cursor.point",
             args: [
-                "target": .object(["x": .number(12), "y": .number(34)]),
+                "target": .object(["x": .number(1700), "y": .number(120)]),
                 "label": .string("Click Send"),
             ]
         )
         try expect(pointed.ok, "cursor.point succeeded")
-        try expect(recorder.pointTarget == .point(CGPoint(x: 12, y: 34)), "point target passed through")
-        try expect(recorder.pointLabel == "Click Send", "point label passed through")
+        try expect(model.contents.cursor.isVisible, "cursor visible after cursor.point")
+        try expect(model.contents.cursor.label == "Click Send", "cursor label")
+        try expect(
+            model.contents.cursor.position == CGPoint(x: 1700, y: 120),
+            "cursor target was \(String(describing: model.contents.cursor.position))"
+        )
 
-        // cursor.point with an element reference and without a label.
-        let elementPoint = await registry.run(
+        // Element targets resolve through the presenter's hook.
+        let elementPointed = await registry.run(
             name: "cursor.point",
             args: ["target": .string("#12")]
         )
-        try expect(elementPoint.ok, "element cursor.point succeeded")
-        try expect(recorder.pointTarget == .element("#12"), "element target passed through")
-        try expect(recorder.pointLabel == nil, "missing label is nil")
+        try expect(elementPointed.ok, "element cursor.point succeeded")
+        try expect(
+            model.contents.cursor.position == CGPoint(x: 24, y: 36),
+            "element target resolved to \(String(describing: model.contents.cursor.position))"
+        )
 
-        // Bad targets are rejected, not forwarded.
-        for args: JSONObject in [
-            [:],
-            ["target": .string("nonsense")],
-            ["target": .string("#")],
-            ["target": .object(["x": .number(1)])],
-        ] {
-            let result = await registry.run(name: "cursor.point", args: args)
-            try expect(!result.ok && result.error == "bad_message", "bad cursor.point args: \(args)")
-        }
-        try expect(recorder.pointCount == 2, "only valid points reached the overlay")
-
-        // draw.mark normalises raw colours and parses every field.
-        let markResult = await registry.run(
+        // draw.mark adds a box on the second display; a repeat ID replaces it.
+        let marked = await registry.run(
             name: "draw.mark",
             args: [
                 "id": .string("m1"),
-                "kind": .string("arrow"),
-                "at": .object(["x": .number(10), "y": .number(20)]),
-                "to": .object(["x": .number(110), "y": .number(70)]),
-                "text": .string("here"),
-                "style": .object([
-                    "size": .string("l"),
-                    "color": .string("#ff0000"),
-                ]),
-            ]
-        )
-        try expect(markResult.ok, "draw.mark succeeded")
-        guard let arrow = recorder.lastMark else {
-            throw CheckFailure("draw.mark did not reach the overlay")
-        }
-        try expect(arrow.id == "m1" && arrow.kind == .arrow, "mark id and kind")
-        try expect(arrow.at == .point(CGPoint(x: 10, y: 20)), "mark at")
-        try expect(arrow.to == .point(CGPoint(x: 110, y: 70)), "mark to")
-        try expect(arrow.text == "here", "mark text")
-        try expect(arrow.style == DrawStyle(size: .large, color: "accent"), "raw colour rejected in args")
-
-        // Element targets and a named system colour.
-        let boxResult = await registry.run(
-            name: "draw.mark",
-            args: [
-                "id": .string("m2"),
                 "kind": .string("box"),
-                "at": .string("#4"),
-                "to": .string("#5"),
-                "style": .object(["size": .string("s"), "color": .string("Blue")]),
+                "at": .object(["x": .number(1500), "y": .number(100)]),
+                "to": .object(["x": .number(1800), "y": .number(240)]),
+                "style": .object(["size": .string("l"), "color": .string("blue")]),
             ]
         )
-        try expect(boxResult.ok, "draw.mark with elements")
-        try expect(recorder.lastMark?.at == .element("#4"), "element at")
-        try expect(recorder.lastMark?.to == .element("#5"), "element to")
+        try expect(marked.ok, "draw.mark succeeded")
+        try expect(model.contents.marks.count == 1, "one mark added")
         try expect(
-            recorder.lastMark?.style == DrawStyle(size: .small, color: "blue"),
-            "named colour normalised"
+            model.contents.marks.first?.at == CGPoint(x: 1500, y: 100),
+            "mark at \(String(describing: model.contents.marks.first?.at))"
+        )
+        try expect(
+            model.contents.marks.first?.style == DrawStyle(size: .large, color: "blue"),
+            "mark style"
         )
 
-        for args: JSONObject in [
-            [:],
-            ["id": .string("m"), "kind": .string("triangle"), "at": .object(["x": .number(1), "y": .number(2)])],
-            ["id": .string("m"), "kind": .string("arrow"), "at": .string("bad")],
-            ["id": .string("m"), "kind": .string("arrow"), "at": .object(["x": .number(1), "y": .number(2)]), "to": .string("bad")],
-            ["kind": .string("arrow"), "at": .object(["x": .number(1), "y": .number(2)])],
-        ] {
-            let result = await registry.run(name: "draw.mark", args: args)
-            try expect(!result.ok && result.error == "bad_message", "bad draw.mark args: \(args)")
-        }
-
-        // draw.edit
-        let editResult = await registry.run(
+        // draw.edit restyles and moves it; both endpoints translate.
+        let edited = await registry.run(
             name: "draw.edit",
             args: [
                 "id": .string("m1"),
                 "style": .object(["size": .string("s"), "color": .string("red")]),
-                "at": .object(["x": .number(40), "y": .number(50)]),
+                "at": .object(["x": .number(1460), "y": .number(60)]),
             ]
         )
-        try expect(editResult.ok, "draw.edit succeeded")
-        try expect(recorder.editID == "m1", "edit id")
-        try expect(recorder.editStyle == DrawStyle(size: .small, color: "red"), "edit style")
-        try expect(recorder.editAt == .point(CGPoint(x: 40, y: 50)), "edit at")
-        let badEdit = await registry.run(name: "draw.edit", args: ["id": .string("m1"), "at": .string("nope")])
-        try expect(!badEdit.ok && badEdit.error == "bad_message", "bad draw.edit target")
-        let missingEdit = await registry.run(name: "draw.edit", args: [:])
-        try expect(!missingEdit.ok && missingEdit.error == "bad_message", "draw.edit requires an id")
-
-        // draw.erase one and all.
-        let eraseOne = await registry.run(name: "draw.erase", args: ["id": .string("m1")])
-        try expect(eraseOne.ok, "draw.erase one")
+        try expect(edited.ok, "draw.edit succeeded")
+        try expect(model.contents.marks.first?.at == CGPoint(x: 1460, y: 60), "mark moved")
         try expect(
-            recorder.erased.count == 1 && recorder.erased[0] == "m1",
-            "erase id passed through"
+            model.contents.marks.first?.to == CGPoint(x: 1760, y: 200),
+            "mark to translated to \(String(describing: model.contents.marks.first?.to))"
         )
-        let eraseAll = await registry.run(name: "draw.erase", args: ["id": .string("all")])
-        try expect(eraseAll.ok, "draw.erase all")
-        try expect(recorder.erased.count == 2 && recorder.erased[1] == nil, "all maps to erase nil")
-        let badErase = await registry.run(name: "draw.erase", args: [:])
-        try expect(!badErase.ok && badErase.error == "bad_message", "draw.erase requires an id")
+        try expect(
+            model.contents.marks.first?.style == DrawStyle(size: .small, color: "red"),
+            "mark restyled"
+        )
+
+        // draw.erase removes one mark, and "all" clears the rest.
+        let erased = await registry.run(name: "draw.erase", args: ["id": .string("m1")])
+        try expect(erased.ok, "draw.erase one succeeded")
+        try expect(model.contents.marks.isEmpty, "mark erased")
+        let second = await registry.run(
+            name: "draw.mark",
+            args: [
+                "id": .string("m2"),
+                "kind": .string("circle"),
+                "at": .object(["x": .number(40), "y": .number(40)]),
+                "to": .object(["x": .number(90), "y": .number(40)]),
+            ]
+        )
+        try expect(second.ok, "second mark added")
+        let erasedAll = await registry.run(name: "draw.erase", args: ["id": .string("all")])
+        try expect(erasedAll.ok, "draw.erase all succeeded")
+        try expect(model.contents.marks.isEmpty, "all marks erased")
+
+        // Bad arguments never reach the overlay.
+        let bad = await registry.run(
+            name: "draw.mark",
+            args: [
+                "id": .string("m3"),
+                "kind": .string("box"),
+                "at": .object(["x": .number(1), "y": .number(2)]),
+                "style": .object(["color": .string("#ff0000")]),
+            ]
+        )
+        try expect(!bad.ok && bad.error == "bad_message", "raw colour rejected")
+        let badPoint = await registry.run(name: "cursor.point", args: ["target": .string("nope")])
+        try expect(!badPoint.ok && badPoint.error == "bad_message", "bad target rejected")
+        try expect(model.contents.marks.isEmpty, "rejected mark did not draw")
+        try expect(
+            model.contents.cursor.position == CGPoint(x: 24, y: 36),
+            "rejected point left the cursor alone"
+        )
     }
 
     // MARK: Helpers
@@ -1240,42 +1255,6 @@ private final class FakeWindowFactory {
         created.append(window)
         return window
     }
-}
-
-@MainActor
-private final class RecordingOverlay: OverlayPresenting {
-    var pointTarget: ScreenTarget?
-    var pointLabel: String?
-    var pointCount = 0
-    var lastMark: DrawMark?
-    var editID: String?
-    var editStyle: DrawStyle?
-    var editAt: ScreenTarget?
-    var erased: [String?] = []
-
-    func point(at target: ScreenTarget, label: String?) {
-        pointTarget = target
-        pointLabel = label
-        pointCount += 1
-    }
-
-    func ripple(at point: CGPoint) {}
-
-    func mark(_ mark: DrawMark) {
-        lastMark = mark
-    }
-
-    func edit(id: String, style: DrawStyle?, at: ScreenTarget?) {
-        editID = id
-        editStyle = style
-        editAt = at
-    }
-
-    func erase(id: String?) {
-        erased.append(id)
-    }
-
-    func showText(_ text: String, near target: ScreenTarget?, size: TextSize, pinned: Bool) {}
 }
 
 private func expect(_ condition: Bool, _ message: @autoclosure () -> String) throws {

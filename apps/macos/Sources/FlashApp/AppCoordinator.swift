@@ -37,8 +37,7 @@ public final class AppCoordinator {
         let sessionKeys = PlaceholderSessionKeys()
         let voice = PlaceholderVoice()
         let tools = ToolRegistry()
-        PlaceholderToolHandler.registerAll(in: tools)
-        OverlayTools.register(in: tools, overlay: overlay)
+        FlashTools.registerAll(in: tools, overlay: overlay)
         let brain = PlaceholderBrainSettings()
 
         self.notch = notch
