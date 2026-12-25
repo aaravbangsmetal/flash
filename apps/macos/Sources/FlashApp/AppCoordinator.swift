@@ -33,11 +33,12 @@ public final class AppCoordinator {
 
     public init() {
         let notch = PlaceholderNotchPresenter()
-        let overlay = PlaceholderOverlayPresenter()
+        let overlay = OverlayPresenter()
         let sessionKeys = PlaceholderSessionKeys()
         let voice = PlaceholderVoice()
         let tools = ToolRegistry()
         PlaceholderToolHandler.registerAll(in: tools)
+        OverlayTools.register(in: tools, overlay: overlay)
         let brain = PlaceholderBrainSettings()
 
         self.notch = notch
