@@ -10,17 +10,20 @@ public final class ScreenReadTool: ToolHandling {
     private let store: ElementStore
     private let reader: any AXTreeReading
     private let appPID: @MainActor (String?) -> Int32?
+    private let sleeper: ToolSleeper
 
     public init(
         permissions: any ToolPermissions,
         store: ElementStore,
         reader: any AXTreeReading = LiveAXTreeReader(),
-        appPID: @escaping @MainActor (String?) -> Int32? = { SystemAppLookup.pid(forApp: $0) }
+        appPID: @escaping @MainActor (String?) -> Int32? = { SystemAppLookup.pid(forApp: $0) },
+        sleeper: ToolSleeper = .live
     ) {
         self.permissions = permissions
         self.store = store
         self.reader = reader
         self.appPID = appPID
+        self.sleeper = sleeper
     }
 
     public func run(args: JSONObject) async -> ToolResult {
@@ -50,11 +53,18 @@ public final class ScreenReadTool: ToolHandling {
         guard let pid = appPID(appName) else {
             return .badArguments(appName == nil ? "no frontmost app" : "app is not running")
         }
-        guard let read = await reader.read(
-            pid: pid,
-            maxDepth: depth,
-            maxNodes: ToolLimits.maxObservedNodes
-        ) else {
+        // A just-opened app may not have its window yet; give it a moment
+        // rather than telling the model there is nothing to read.
+        var read = await reader.read(pid: pid, maxDepth: depth, maxNodes: ToolLimits.maxObservedNodes)
+        var polls = 0
+        while read == nil, polls < ToolLimits.maxWindowPolls {
+            polls += 1
+            await sleeper.sleep(.milliseconds(ToolLimits.windowPollMilliseconds))
+            read = await reader.read(pid: pid, maxDepth: depth, maxNodes: ToolLimits.maxObservedNodes)
+        }
+        guard let read else {
+            // The previous read's references must not survive a failed read.
+            store.removeAll()
             return .badArguments("no window to read")
         }
         let compacted = AXCompactor.compact(

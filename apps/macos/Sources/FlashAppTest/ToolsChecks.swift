@@ -26,6 +26,148 @@ enum ToolsChecks {
         registry.add("tools.wait") { try await checkWait() }
         registry.add("tools.draw-tools") { try await checkDrawTools() }
         registry.add("tools.app-and-url") { try await checkAppAndURL() }
+        registry.add("tools.app-open-waits-for-front") { try await checkAppOpenWaitsForFront() }
+        registry.add("tools.screen-read-waits-for-window") { try await checkScreenReadWaitsForWindow() }
+        registry.add("tools.set-value-falls-back-to-typing") { try await checkSetValueFallback() }
+    }
+
+    // MARK: Audit fixes
+
+    /// `app.open` returns only once the opened app is in front, so the next
+    /// `screen.read` describes it rather than the app the user was in.
+    private static func checkAppOpenWaitsForFront() async throws {
+        let notes = URL(fileURLWithPath: "/Applications/Fixture.app")
+        let front = FrontmostScript(pids: [11, 11, 11, 42])
+        let sleeps = SleeperLog()
+        let sleeper = ToolSleeper { duration in await sleeps.record(duration) }
+        let tool = AppOpenTool(
+            resolve: { name, _ in name == "Fixture" ? notes : nil },
+            launch: { url in url == notes ? 42 : 0 },
+            frontmostPID: { front.next() },
+            sleeper: sleeper
+        )
+        let opened = await tool.run(args: ["name": .string("Fixture")])
+        try expectTrue(opened.ok && opened.output == nil, "app.open -> \(opened)")
+        let waited = await sleeps.durations.count
+        try expectTrue(waited == 3, "expected 3 polls before the app came forward, got \(waited)")
+
+        let stuck = AppOpenTool(
+            resolve: { _, _ in notes },
+            launch: { _ in 42 },
+            frontmostPID: { 11 },
+            sleeper: ToolSleeper { _ in }
+        )
+        let behind = await stuck.run(args: ["bundle_id": .string("com.example.fixture")])
+        try expectTrue(behind.ok, "an opened app is still a success")
+        try expectTrue(
+            behind.output?.stringValue?.contains("still in front") == true,
+            "the model should hear the app is behind: \(behind)"
+        )
+
+        struct LaunchFailed: Error {}
+        let failing = AppOpenTool(
+            resolve: { _, _ in notes },
+            launch: { _ in throw LaunchFailed() },
+            frontmostPID: { nil },
+            sleeper: ToolSleeper { _ in }
+        )
+        let failed = await failing.run(args: ["name": .string("Fixture")])
+        try expectTrue(!failed.ok && failed.error == "bad_message", "launch failure -> \(failed)")
+        let missing = await failing.run(args: ["name": .string("Nope")])
+        try expectTrue(!missing.ok && missing.error == "bad_message", "missing app -> \(missing)")
+    }
+
+    /// A just-opened app may have no window for a moment; `screen.read`
+    /// waits for it, and a read that finds nothing clears old references.
+    private static func checkScreenReadWaitsForWindow() async throws {
+        let permissions = FakePermissions()
+        let store = ElementStore()
+        let box = AXElementBox(AXUIElementCreateApplication(getpid()))
+        store.replace(["#9": box])
+        let tree = AXNode(id: 0, role: "AXWindow", title: "Fixture")
+        let reader = ScriptedReader(results: [nil, nil, AXTreeRead(tree: tree, elements: [0: box])])
+        let tool = ScreenReadTool(
+            permissions: permissions,
+            store: store,
+            reader: reader,
+            appPID: { _ in 42 },
+            sleeper: ToolSleeper { _ in }
+        )
+        let read = await tool.run(args: [:])
+        try expectTrue(read.ok, "screen.read after a late window -> \(read)")
+        try expectTrue(read.output?.stringValue == "#1 window \"Fixture\"", "text \(String(describing: read.output))")
+        try expectTrue(await reader.calls == 3, "expected 3 reads")
+        try expectTrue(store.box(for: "#9") == nil && store.box(for: "#1") != nil, "store not replaced")
+
+        let never = ScriptedReader(results: [])
+        let empty = ScreenReadTool(
+            permissions: permissions,
+            store: store,
+            reader: never,
+            appPID: { _ in 42 },
+            sleeper: ToolSleeper { _ in }
+        )
+        let none = await empty.run(args: [:])
+        try expectTrue(!none.ok && none.error == "bad_message", "no window -> \(none)")
+        try expectTrue(await never.calls == ToolLimits.maxWindowPolls + 1, "poll count")
+        try expectTrue(store.count == 0, "a failed read kept stale references")
+    }
+
+    /// When an editor refuses an Accessibility value, `ui.set_value` focuses
+    /// it, selects all and types; when Accessibility works it never types.
+    private static func checkSetValueFallback() async throws {
+        let permissions = FakePermissions()
+        let store = ElementStore()
+        store.replace(["#4": AXElementBox(AXUIElementCreateApplication(getpid()))])
+        let args: JSONObject = ["target": .string("#4"), "text": .string("hello")]
+
+        func tool(
+            set: AXError,
+            focus: AXError = .success,
+            secure: Bool = false,
+            input: RecordingInput
+        ) -> SetValueTool {
+            SetValueTool(
+                permissions: permissions,
+                store: store,
+                driver: InputDriver(poster: input),
+                secureInput: { secure },
+                setValue: { _, _ in set },
+                focus: { _ in focus }
+            )
+        }
+
+        let direct = RecordingInput()
+        let setResult = await tool(set: .success, input: direct).run(args: args)
+        try expectTrue(setResult.ok && direct.posted.isEmpty, "AX success must not type")
+
+        let typed = RecordingInput()
+        let fallback = await tool(set: .attributeUnsupported, input: typed).run(args: args)
+        try expectTrue(fallback.ok, "fallback -> \(fallback)")
+        try expectTrue(typed.posted.count == 4, "expected cmd+a down/up then one text chunk, got \(typed.posted.count)")
+        let selectAll = typed.posted[0]
+        try expectTrue(
+            selectAll.getIntegerValueField(.keyboardEventKeycode) == Int64(kVK_ANSI_A)
+                && selectAll.flags.contains(.maskCommand),
+            "first event is not cmd+a"
+        )
+        var length = 0
+        var units = [UniChar](repeating: 0, count: 8)
+        typed.posted[2].keyboardGetUnicodeString(maxStringLength: 8, actualStringLength: &length, unicodeString: &units)
+        try expectTrue(String(utf16CodeUnits: units, count: length) == "hello", "typed text")
+        try expectTrue(typed.warps.isEmpty, "typing must not move the pointer")
+
+        let unfocused = RecordingInput()
+        let noFocus = await tool(set: .cannotComplete, focus: .cannotComplete, input: unfocused).run(args: args)
+        try expectTrue(!noFocus.ok && unfocused.posted.isEmpty, "no focus, no typing")
+
+        let secure = RecordingInput()
+        let blocked = await tool(set: .attributeUnsupported, secure: true, input: secure).run(args: args)
+        try expectTrue(blocked.error == "blocked_by_os" && secure.posted.isEmpty, "secure input -> \(blocked)")
+
+        let disabled = RecordingInput()
+        let missing = await tool(set: .apiDisabled, input: disabled).run(args: args)
+        try expectTrue(missing.error == "permission_missing" && disabled.posted.isEmpty, "api disabled")
     }
 
     // MARK: Fixtures
@@ -1092,6 +1234,35 @@ private final class Probe {
 
     func next() -> Bool {
         guard !results.isEmpty else { return false }
+        return results.removeFirst()
+    }
+}
+
+@MainActor
+private final class FrontmostScript {
+    private var pids: [Int32]
+
+    init(pids: [Int32]) {
+        self.pids = pids
+    }
+
+    func next() -> Int32? {
+        guard pids.count > 1 else { return pids.first }
+        return pids.removeFirst()
+    }
+}
+
+private actor ScriptedReader: AXTreeReading {
+    private var results: [AXTreeRead?]
+    private(set) var calls = 0
+
+    init(results: [AXTreeRead?]) {
+        self.results = results
+    }
+
+    func read(pid: Int32, maxDepth: Int, maxNodes: Int) async -> AXTreeRead? {
+        calls += 1
+        guard !results.isEmpty else { return nil }
         return results.removeFirst()
     }
 }

@@ -39,16 +39,20 @@ public enum FlashTools {
         let driver = InputDriver(poster: input ?? SystemInputPosting())
         let secure = secureInput ?? { IsSecureEventInputEnabled() }
 
-        registry.register(ScreenReadTool(permissions: permissions, store: store, reader: treeReader))
+        registry.register(
+            ScreenReadTool(permissions: permissions, store: store, reader: treeReader, sleeper: sleeper)
+        )
         registry.register(ScreenShotTool(permissions: permissions, store: screenshots, capturer: screenCapturer))
         registry.register(PressTool(permissions: permissions, store: store))
-        registry.register(SetValueTool(permissions: permissions, store: store))
+        registry.register(
+            SetValueTool(permissions: permissions, store: store, driver: driver, secureInput: secure)
+        )
         registry.register(FocusTool(permissions: permissions, store: store))
         registry.register(ClickTool(permissions: permissions, store: store, driver: driver))
         registry.register(TypeTool(permissions: permissions, driver: driver, secureInput: secure))
         registry.register(KeysTool(permissions: permissions, driver: driver, secureInput: secure))
         registry.register(ScrollTool(permissions: permissions, store: store, driver: driver))
-        registry.register(AppOpenTool())
+        registry.register(AppOpenTool(sleeper: sleeper))
         registry.register(URLOpenTool())
         registry.register(CursorPointTool(overlay: overlay))
         registry.register(DrawMarkTool(overlay: overlay))
