@@ -1,21 +1,51 @@
 //! Model engines. A text engine takes a finished turn and streams text and
 //! tool calls; a live engine additionally takes and returns audio (phase 2).
 //!
-//! Phase 0 defines the trait and ships a `Scripted` engine for tests. F5
-//! (P1.5) fills in the HTTP clients: `openai_compatible`, `anthropic`, and the
-//! prompt and stream parser they share.
+//! Phase 1 ships two text routes: `openai_compatible` (chat completions with
+//! tool calls, any base URL) and `anthropic` (messages with tool use). Both
+//! stream server-sent events through the shared worker in [`stream`], send a
+//! tool call the moment its arguments parse, warm a request on `user.partial`
+//! and continue after tool results.
 
 pub mod anthropic;
+mod config;
+pub mod http;
+pub mod models;
 pub mod openai_compatible;
+pub mod sse;
+pub mod stream;
 
 use crate::catalog::ToolSpec;
+use crate::prompt::TurnContext;
 use crate::protocol::{BrainConfig, BrainKind, ErrorCode, ToolCall};
+use serde_json::Value;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
-/// One finished user turn, spoken or typed.
+pub use stream::Waker;
+
+/// One finished user turn, spoken or typed, with the changing context last.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Turn {
     pub text: String,
+    pub context: TurnContext,
+}
+
+impl Turn {
+    pub fn new(text: impl Into<String>) -> Self {
+        Turn {
+            text: text.into(),
+            context: TurnContext::default(),
+        }
+    }
+}
+
+/// The result of one tool call, fed back to the model.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ToolOutcome {
+    pub id: String,
+    pub ok: bool,
+    pub output: Value,
+    pub error: Option<String>,
 }
 
 /// What an engine reports while answering a turn.
@@ -54,18 +84,27 @@ impl EngineError {
 pub trait Engine: Send {
     /// Open the connection and send the fixed prompt and tool list.
     fn start(&mut self, config: &BrainConfig, tools: &[ToolSpec]) -> Result<(), EngineError>;
-    /// Send one finished user turn. `user.partial` may warm this early (F5).
+    /// Send one finished user turn. `user.partial` may warm this early.
     fn send_turn(&mut self, turn: &Turn) -> Result<(), EngineError>;
     /// Drop the reply in progress. The next `send_turn` starts fresh.
     fn cancel(&mut self);
     /// The stream of events produced so far. Draining it never blocks.
     fn events(&self) -> &Receiver<EngineEvent>;
+    /// Warm a request for unfinished words; the final turn replaces or
+    /// promotes it. Never emits events until `send_turn`.
+    fn warm(&mut self, _turn: &Turn) -> Result<(), EngineError> {
+        Ok(())
+    }
+    /// Feed a tool result back so the model can continue the turn.
+    fn on_tool_result(&mut self, _outcome: &ToolOutcome) {}
+    /// Lets the core wake its thread when an event arrives.
+    fn set_waker(&mut self, _waker: Waker) {}
 }
 
-/// Builds the engine for a brain config. F5 replaces the stubs with real
-/// clients; `Scripted` is only chosen by tests.
-pub fn build(config: &BrainConfig, _tools: &[ToolSpec]) -> Result<Box<dyn Engine>, EngineError> {
-    match config.kind {
+/// Builds the engine for a brain config. The caller then calls
+/// [`Engine::start`] with the config and the tool list.
+pub fn build(_config: &BrainConfig, _tools: &[ToolSpec]) -> Result<Box<dyn Engine>, EngineError> {
+    match _config.kind {
         BrainKind::OpenaiCompatible => Ok(Box::new(openai_compatible::OpenAiCompatible::new())),
         BrainKind::Anthropic => Ok(Box::new(anthropic::Anthropic::new())),
         other => Err(EngineError::new(
@@ -157,11 +196,7 @@ mod tests {
         ]);
         let cfg = config(BrainKind::OpenaiCompatible);
         assert_eq!(engine.start(&cfg, &[]), Ok(()));
-        engine
-            .send_turn(&Turn {
-                text: "hello".into(),
-            })
-            .expect("send");
+        engine.send_turn(&Turn::new("hello")).expect("send");
         let events: Vec<EngineEvent> = engine.events().try_iter().collect();
         assert_eq!(
             events,
@@ -176,6 +211,27 @@ mod tests {
         let result = build(&config(BrainKind::Gemini), &[]);
         assert!(matches!(
             result,
+            Err(EngineError {
+                code: ErrorCode::BrainFailed,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn build_accepts_both_text_routes_and_start_checks_the_config() {
+        let openai = BrainConfig {
+            kind: BrainKind::OpenaiCompatible,
+            base_url: Some("http://localhost:11434/v1".into()),
+            model: "local".into(),
+            api_key: None,
+        };
+        let mut engine = build(&openai, &[]).expect("openai engine");
+        assert_eq!(engine.start(&openai, &[]), Ok(()));
+        let anthropic_without_key = config(BrainKind::Anthropic);
+        let mut engine = build(&anthropic_without_key, &[]).expect("anthropic engine");
+        assert!(matches!(
+            engine.start(&anthropic_without_key, &[]),
             Err(EngineError {
                 code: ErrorCode::BrainFailed,
                 ..

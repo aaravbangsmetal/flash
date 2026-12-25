@@ -20,8 +20,8 @@ pub mod session;
 use protocol::{ErrorCode, Inbound, Outbound};
 use session::Session;
 use std::ffi::{c_char, c_void};
-use std::sync::Mutex;
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
 /// Called with one UTF-8 JSON event. `json` is valid only during the call.
@@ -52,6 +52,10 @@ enum Command {
     Message(Inbound),
     /// The bytes were not a valid message; the core thread reports why.
     Rejected(String),
+    /// An engine has events waiting; drain them.
+    Wake,
+    /// Stop the core thread and drop the session.
+    Shutdown,
 }
 
 pub struct FlashCore {
@@ -67,10 +71,16 @@ fn run(mut session: Session, rx: Receiver<Command>, sink: Sink) {
                     sink.emit(&event);
                 }
             }
+            Command::Wake => {
+                for event in session.pump() {
+                    sink.emit(&event);
+                }
+            }
             Command::Rejected(reason) => sink.emit(&Outbound::Error {
                 code: ErrorCode::BadMessage,
                 message: reason,
             }),
+            Command::Shutdown => break,
         }
     }
 }
@@ -80,7 +90,11 @@ fn run(mut session: Session, rx: Receiver<Command>, sink: Sink) {
 pub extern "C" fn flash_core_new(callback: EventCallback, context: *mut c_void) -> *mut FlashCore {
     let (tx, rx) = channel();
     let sink = Sink { callback, context };
-    let session = Session::default();
+    let mut session = Session::default();
+    let wake_tx = tx.clone();
+    session.set_waker(Arc::new(move || {
+        let _ = wake_tx.send(Command::Wake);
+    }));
     let thread = std::thread::Builder::new()
         .name("flash-core".into())
         .spawn(move || run(session, rx, sink));
@@ -146,6 +160,9 @@ pub unsafe extern "C" fn flash_core_free(core: *mut FlashCore) {
         Ok(mut guard) => guard.take(),
         Err(poisoned) => poisoned.into_inner().take(),
     };
+    if let Some(sender) = &sender {
+        let _ = sender.send(Command::Shutdown);
+    }
     drop(sender);
     let thread = match core.thread.lock() {
         Ok(mut guard) => guard.take(),

@@ -34,6 +34,19 @@ pub enum SafetyCategory {
     Shell,
 }
 
+/// One way the instant matcher turns a request into this tool without a model.
+#[derive(Debug, Clone, PartialEq)]
+pub enum InstantRule {
+    /// The words after the phrase name the value of one argument, such as
+    /// `open Safari` → `name: "Safari"`.
+    Prefix {
+        phrase: &'static str,
+        arg: &'static str,
+    },
+    /// The whole request matches the phrase and maps to these arguments.
+    Exact { phrase: &'static str, args: Value },
+}
+
 /// One tool the app can run.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ToolSpec {
@@ -42,9 +55,8 @@ pub struct ToolSpec {
     /// JSON schema for the tool's arguments.
     pub args_schema: Value,
     pub safety: SafetyCategory,
-    /// Words that let the instant matcher map a request to this tool without
-    /// a model, e.g. `open ` for `app.open`.
-    pub instant: &'static [&'static str],
+    /// The phrasings the instant matcher may map to this tool.
+    pub instant: Vec<InstantRule>,
 }
 
 fn target() -> Value {
@@ -85,7 +97,7 @@ fn specs() -> Vec<ToolSpec> {
                 }
             }),
             safety: SafetyCategory::Read,
-            instant: &[],
+            instant: Vec::new(),
         },
         ToolSpec {
             name: "screen.shot",
@@ -101,7 +113,7 @@ fn specs() -> Vec<ToolSpec> {
                 }
             }),
             safety: SafetyCategory::Screen,
-            instant: &[],
+            instant: Vec::new(),
         },
         ToolSpec {
             name: "ui.press",
@@ -112,7 +124,7 @@ fn specs() -> Vec<ToolSpec> {
                 "required": ["target"]
             }),
             safety: SafetyCategory::Act,
-            instant: &[],
+            instant: Vec::new(),
         },
         ToolSpec {
             name: "ui.set_value",
@@ -123,7 +135,7 @@ fn specs() -> Vec<ToolSpec> {
                 "required": ["target", "text"]
             }),
             safety: SafetyCategory::Act,
-            instant: &[],
+            instant: Vec::new(),
         },
         ToolSpec {
             name: "ui.focus",
@@ -134,7 +146,7 @@ fn specs() -> Vec<ToolSpec> {
                 "required": ["target"]
             }),
             safety: SafetyCategory::Act,
-            instant: &[],
+            instant: Vec::new(),
         },
         ToolSpec {
             name: "ui.click",
@@ -149,7 +161,7 @@ fn specs() -> Vec<ToolSpec> {
                 "required": ["target"]
             }),
             safety: SafetyCategory::Act,
-            instant: &[],
+            instant: Vec::new(),
         },
         ToolSpec {
             name: "ui.type",
@@ -160,7 +172,7 @@ fn specs() -> Vec<ToolSpec> {
                 "required": ["text"]
             }),
             safety: SafetyCategory::Act,
-            instant: &[],
+            instant: Vec::new(),
         },
         ToolSpec {
             name: "ui.keys",
@@ -171,7 +183,7 @@ fn specs() -> Vec<ToolSpec> {
                 "required": ["combo"]
             }),
             safety: SafetyCategory::Act,
-            instant: &[],
+            instant: Vec::new(),
         },
         ToolSpec {
             name: "ui.scroll",
@@ -186,7 +198,16 @@ fn specs() -> Vec<ToolSpec> {
                 "required": ["dx", "dy"]
             }),
             safety: SafetyCategory::Act,
-            instant: &["scroll down", "scroll up"],
+            instant: vec![
+                InstantRule::Exact {
+                    phrase: "scroll down",
+                    args: json!({ "dx": 0, "dy": 500 }),
+                },
+                InstantRule::Exact {
+                    phrase: "scroll up",
+                    args: json!({ "dx": 0, "dy": -500 }),
+                },
+            ],
         },
         ToolSpec {
             name: "ui.drag",
@@ -197,7 +218,7 @@ fn specs() -> Vec<ToolSpec> {
                 "required": ["from", "to"]
             }),
             safety: SafetyCategory::Takeover,
-            instant: &[],
+            instant: Vec::new(),
         },
         ToolSpec {
             name: "app.open",
@@ -211,7 +232,20 @@ fn specs() -> Vec<ToolSpec> {
                 "oneOf": [{"required": ["name"]}, {"required": ["bundle_id"]}]
             }),
             safety: SafetyCategory::Act,
-            instant: &["open ", "launch ", "start "],
+            instant: vec![
+                InstantRule::Prefix {
+                    phrase: "open ",
+                    arg: "name",
+                },
+                InstantRule::Prefix {
+                    phrase: "launch ",
+                    arg: "name",
+                },
+                InstantRule::Prefix {
+                    phrase: "start ",
+                    arg: "name",
+                },
+            ],
         },
         ToolSpec {
             name: "url.open",
@@ -222,7 +256,7 @@ fn specs() -> Vec<ToolSpec> {
                 "required": ["url"]
             }),
             safety: SafetyCategory::Act,
-            instant: &[],
+            instant: Vec::new(),
         },
         ToolSpec {
             name: "cursor.point",
@@ -233,7 +267,7 @@ fn specs() -> Vec<ToolSpec> {
                 "required": ["target"]
             }),
             safety: SafetyCategory::Read,
-            instant: &[],
+            instant: Vec::new(),
         },
         ToolSpec {
             name: "draw.mark",
@@ -251,7 +285,7 @@ fn specs() -> Vec<ToolSpec> {
                 "required": ["id", "kind", "at"]
             }),
             safety: SafetyCategory::Act,
-            instant: &[],
+            instant: Vec::new(),
         },
         ToolSpec {
             name: "draw.edit",
@@ -266,7 +300,7 @@ fn specs() -> Vec<ToolSpec> {
                 "required": ["id"]
             }),
             safety: SafetyCategory::Act,
-            instant: &[],
+            instant: Vec::new(),
         },
         ToolSpec {
             name: "draw.erase",
@@ -277,7 +311,7 @@ fn specs() -> Vec<ToolSpec> {
                 "required": ["id"]
             }),
             safety: SafetyCategory::Act,
-            instant: &[],
+            instant: Vec::new(),
         },
         ToolSpec {
             name: "wait",
@@ -290,7 +324,7 @@ fn specs() -> Vec<ToolSpec> {
                 }
             }),
             safety: SafetyCategory::Read,
-            instant: &[],
+            instant: Vec::new(),
         },
     ]
 }
@@ -324,6 +358,11 @@ pub fn label(call: &ToolCall) -> String {
         },
         "screen.read" => "Read the screen".to_owned(),
         "screen.shot" => "Look at the screen".to_owned(),
+        "ui.scroll" => match call.args.get("dy").and_then(Value::as_f64) {
+            Some(dy) if dy < 0.0 => "Scroll up".to_owned(),
+            Some(dy) if dy > 0.0 => "Scroll down".to_owned(),
+            _ => "Scroll".to_owned(),
+        },
         other => match spec(other) {
             Some(spec) => {
                 let mut chars = spec.description.chars();
@@ -384,7 +423,7 @@ mod tests {
     }
 
     #[test]
-    fn only_app_open_has_default_instant_phrasings() {
+    fn the_catalog_carries_the_instant_phrasings() {
         let with_instant: Vec<&str> = catalog()
             .iter()
             .filter(|spec| !spec.instant.is_empty())
@@ -392,6 +431,20 @@ mod tests {
             .collect();
         assert!(with_instant.contains(&"app.open"));
         assert!(with_instant.contains(&"ui.scroll"));
+        for spec in catalog() {
+            for rule in &spec.instant {
+                match rule {
+                    InstantRule::Prefix { phrase, arg } => {
+                        assert!(!phrase.is_empty(), "{}", spec.name);
+                        assert!(spec.args_schema["properties"].get(*arg).is_some());
+                    }
+                    InstantRule::Exact { phrase, args } => {
+                        assert!(!phrase.is_empty(), "{}", spec.name);
+                        assert!(args.is_object(), "{}", spec.name);
+                    }
+                }
+            }
+        }
     }
 
     #[test]
@@ -408,5 +461,11 @@ mod tests {
             args: json!({}),
         };
         assert_eq!(label(&read), "Read the screen");
+        let down = ToolCall {
+            id: "i3".into(),
+            name: "ui.scroll".into(),
+            args: json!({"dx": 0, "dy": 500}),
+        };
+        assert_eq!(label(&down), "Scroll down");
     }
 }
