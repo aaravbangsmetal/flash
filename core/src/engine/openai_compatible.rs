@@ -2,7 +2,7 @@
 //! any base URL, and `/models` for the provider's model list. Covers OpenAI,
 //! OpenRouter, Groq, local servers and every other OpenAI-compatible API.
 
-use crate::catalog::ToolSpec;
+use crate::catalog::{self, ToolSpec};
 use crate::engine::config::{openai_base, validate_common};
 use crate::engine::http::{HttpRequest, Transport};
 use crate::engine::models::ModelsPage;
@@ -162,7 +162,7 @@ fn tool_definition(spec: &ToolSpec) -> Value {
     json!({
         "type": "function",
         "function": {
-            "name": spec.name,
+            "name": catalog::wire_name(spec.name),
             "description": spec.description,
             "parameters": spec.args_schema,
         }
@@ -201,7 +201,7 @@ fn render_messages(tools: &[ToolSpec], history: &[HistoryItem]) -> Vec<Value> {
                                 "id": call.id,
                                 "type": "function",
                                 "function": {
-                                    "name": call.name,
+                                    "name": catalog::wire_name(&call.name),
                                     "arguments": serde_json::to_string(&call.args)
                                         .unwrap_or_else(|_| "{}".to_owned()),
                                 }
@@ -374,7 +374,7 @@ impl OpenAiStreamParser {
                 call.emitted = true;
                 out.push(EngineEvent::ToolCall(ToolCall {
                     id: call.id.clone(),
-                    name: call.name.clone(),
+                    name: catalog::from_wire(&call.name),
                     args,
                 }));
             }
@@ -408,7 +408,7 @@ fn try_emit(emitted: &mut bool, id: &str, name: &str, arguments: &str, out: &mut
     *emitted = true;
     out.push(EngineEvent::ToolCall(ToolCall {
         id: id.to_owned(),
-        name: name.to_owned(),
+        name: catalog::from_wire(name),
         args: value,
     }));
 }
@@ -548,7 +548,7 @@ mod tests {
         let mut parser = OpenAiStreamParser::default();
         let mut events = parser.event(
             None,
-            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"screen.read","arguments":""}}]},"finish_reason":null}]}"#,
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"screen_read","arguments":""}}]},"finish_reason":null}]}"#,
         );
         assert!(events.is_empty());
         events.extend(parser.event(
@@ -636,8 +636,8 @@ mod tests {
         assert_eq!(messages[0]["role"], "system");
         let system = messages[0]["content"].as_str().expect("system text");
         assert!(system.contains("You are Flash"));
-        assert!(system.contains("app.open"));
-        assert!(system.contains("screen.read"));
+        assert!(system.contains("app_open"));
+        assert!(system.contains("screen_read"));
         assert_eq!(messages[1]["role"], "user");
         let user = messages[1]["content"].as_str().expect("user text");
         assert!(user.starts_with("open Notes"));
@@ -647,7 +647,7 @@ mod tests {
         assert_eq!(messages[2]["content"], "Opening.");
         let calls = messages[2]["tool_calls"].as_array().expect("tool_calls");
         assert_eq!(calls[0]["id"], "call_1");
-        assert_eq!(calls[0]["function"]["name"], "app.open");
+        assert_eq!(calls[0]["function"]["name"], "app_open");
         let arguments: Value = serde_json::from_str(
             calls[0]["function"]["arguments"]
                 .as_str()
@@ -661,7 +661,7 @@ mod tests {
         let definitions = body["tools"].as_array().expect("tools");
         assert_eq!(definitions.len(), 2);
         assert_eq!(definitions[0]["type"], "function");
-        assert_eq!(definitions[0]["function"]["name"], "app.open");
+        assert_eq!(definitions[0]["function"]["name"], "app_open");
         assert_eq!(
             definitions[0]["function"]["parameters"],
             catalog::spec("app.open").expect("spec").args_schema
@@ -735,7 +735,7 @@ mod tests {
         for _ in 0..rounds {
             let mut parser = OpenAiStreamParser::default();
             let prefix = [
-                r#"{"choices":[{"delta":{"role":"assistant","content":null,"tool_calls":[{"index":0,"id":"call_open","type":"function","function":{"name":"app.open","arguments":""}}]},"finish_reason":null}]}"#,
+                r#"{"choices":[{"delta":{"role":"assistant","content":null,"tool_calls":[{"index":0,"id":"call_open","type":"function","function":{"name":"app_open","arguments":""}}]},"finish_reason":null}]}"#,
                 r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"na"}}]},"finish_reason":null}]}"#,
             ];
             for data in prefix {

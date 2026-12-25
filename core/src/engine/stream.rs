@@ -36,18 +36,37 @@ pub enum HistoryItem {
     },
 }
 
-/// The text a provider gets for one tool result.
+/// The text a provider gets for one tool result. Never empty: Anthropic
+/// rejects empty text blocks, and "ok" tells any model the step worked.
 pub fn tool_result_content(ok: bool, output: &Value, error: Option<&str>) -> String {
     if !ok {
-        return match error {
+        let detail = match output {
+            Value::Object(map) => map
+                .iter()
+                .filter_map(|(key, value)| value.as_str().map(|text| format!("{key}={text}")))
+                .collect::<Vec<_>>()
+                .join(", "),
+            _ => String::new(),
+        };
+        let code = match error {
             Some(error) if !error.is_empty() => format!("error: {error}"),
             _ => "error".to_owned(),
         };
+        return if detail.is_empty() {
+            code
+        } else {
+            format!("{code} ({detail})")
+        };
     }
-    match output {
+    let text = match output {
         Value::Null => String::new(),
         Value::String(text) => text.clone(),
         other => serde_json::to_string(other).unwrap_or_default(),
+    };
+    if text.trim().is_empty() {
+        "ok".to_owned()
+    } else {
+        text
     }
 }
 
@@ -823,7 +842,16 @@ mod tests {
 
     #[test]
     fn tool_result_content_keeps_strings_and_encodes_other_json() {
-        assert_eq!(tool_result_content(true, &json!(null), None), "");
+        assert_eq!(tool_result_content(true, &json!(null), None), "ok");
+        assert_eq!(tool_result_content(true, &json!(""), None), "ok");
+        assert_eq!(
+            tool_result_content(
+                false,
+                &json!({"permission": "accessibility"}),
+                Some("permission_missing")
+            ),
+            "error: permission_missing (permission=accessibility)"
+        );
         assert_eq!(
             tool_result_content(true, &json!("#1 button Send"), None),
             "#1 button Send"
