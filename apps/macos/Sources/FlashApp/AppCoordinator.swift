@@ -277,8 +277,14 @@ public final class AppCoordinator {
         }
     }
 
-    private func updateVoiceLevel() {
-        notch.voiceLevel = notice == nil ? levels.notchLevel(for: state, muted: isMuted) : nil
+    /// Publishes one level sample. The notch adds a bar to its history on
+    /// every write, so this is called once per Voice tick (about 30 Hz);
+    /// state changes only clear it (`clearing`), never add a sample.
+    private func updateVoiceLevel(clearing: Bool = false) {
+        let level = notice == nil ? levels.notchLevel(for: state, muted: isMuted) : nil
+        if level == nil, notch.voiceLevel == nil { return }
+        if clearing, level != nil { return }
+        notch.voiceLevel = level
     }
 
     private func wireHandlers() {
@@ -397,7 +403,7 @@ public final class AppCoordinator {
             if newState == .thinking || (previous == .listening && newState == .acting) {
                 clearTurn()
             }
-            updateVoiceLevel()
+            updateVoiceLevel(clearing: true)
             switch newState {
             case .listening:
                 if isMuted {
