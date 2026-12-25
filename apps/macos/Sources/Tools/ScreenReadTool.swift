@@ -1,0 +1,73 @@
+import Foundation
+import Shared
+
+/// `screen.read`: compact text of the front window (or a named running app)
+/// with `#N` references kept in the store for later actions.
+@MainActor
+public final class ScreenReadTool: ToolHandling {
+    public let name = "screen.read"
+    private let permissions: any ToolPermissions
+    private let store: ElementStore
+    private let reader: any AXTreeReading
+    private let appPID: @MainActor (String?) -> Int32?
+
+    public init(
+        permissions: any ToolPermissions,
+        store: ElementStore,
+        reader: any AXTreeReading = LiveAXTreeReader(),
+        appPID: @escaping @MainActor (String?) -> Int32? = { SystemAppLookup.pid(forApp: $0) }
+    ) {
+        self.permissions = permissions
+        self.store = store
+        self.reader = reader
+        self.appPID = appPID
+    }
+
+    public func run(args: JSONObject) async -> ToolResult {
+        guard permissions.hasAccessibility else {
+            return .permissionMissing("accessibility")
+        }
+        var appName: String?
+        if let raw = args["app"] {
+            guard let name = raw.stringValue else {
+                return .badArguments("app must be a string")
+            }
+            let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else {
+                return .badArguments("app must not be empty")
+            }
+            appName = trimmed
+        }
+        let depth: Int
+        if let raw = args["depth"] {
+            guard let value = raw.intValue else {
+                return .badArguments("depth must be an integer")
+            }
+            depth = min(max(value, 1), ToolLimits.maxScreenDepth)
+        } else {
+            depth = ToolLimits.defaultScreenDepth
+        }
+        guard let pid = appPID(appName) else {
+            return .badArguments(appName == nil ? "no frontmost app" : "app is not running")
+        }
+        guard let read = await reader.read(
+            pid: pid,
+            maxDepth: depth,
+            maxNodes: ToolLimits.maxObservedNodes
+        ) else {
+            return .badArguments("no window to read")
+        }
+        let compacted = AXCompactor.compact(
+            read.tree,
+            limits: AXCompactLimits(maxDepth: depth, maxNodes: ToolLimits.maxScreenNodes)
+        )
+        var references: [String: AXElementBox] = [:]
+        for (reference, nodeID) in compacted.references {
+            if let box = read.elements[nodeID] {
+                references["#\(reference)"] = box
+            }
+        }
+        store.replace(references)
+        return ToolResult(ok: true, output: .string(compacted.text))
+    }
+}

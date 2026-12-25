@@ -62,7 +62,7 @@ After this phase, Flash works end to end on a Mac: you tap ⌃⌥, ask, and it d
     - Streaming `SpeechAnalyzer` sends `user.partial` and `user.final`.
     - Answers are spoken with a system voice.
     - With echo cancellation on, talking over Flash sends `user.interrupt` and stops its speech within 150 ms.
-- [ ] **P1.4 Eyes and hands**
+- [x] **P1.4 Eyes and hands**
   - **Owns:** `apps/macos/Sources/Tools/`
   - **Done when:**
     - Every tool in [protocol › tools](protocol.md#tools) except `ui.drag` is implemented.
