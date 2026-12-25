@@ -132,6 +132,7 @@ public final class AppCoordinator {
                 notch.answer = ""
             case .idle:
                 isMuted = false
+                sessionKeys.sessionDidStop()
                 voice.stop()
                 voice.interrupt()
             case .acting, .speaking:

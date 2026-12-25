@@ -231,6 +231,8 @@ public final class VoiceController: NSObject, InterruptibleVoiceIO, AVSpeechSynt
         if !inputNode.isVoiceProcessingEnabled {
             try inputNode.setVoiceProcessingEnabled(true)
         }
+        // Keep levels predictable for the barge-in and pause detectors.
+        inputNode.isVoiceProcessingAGCEnabled = false
         let inputFormat = inputNode.outputFormat(forBus: 0)
         guard inputFormat.sampleRate > 0, inputFormat.channelCount > 0 else {
             throw VoiceError.noInputFormat
