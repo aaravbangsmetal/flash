@@ -2,6 +2,7 @@ import AppKit
 import Design
 import Foundation
 import Notch
+import Overlay
 import Shared
 import SwiftUI
 
@@ -17,6 +18,9 @@ enum NotchChecks {
         registry.add("notch.geometry.tight-panel") { try checkTightPanelFrames() }
         registry.add("notch.panel.configuration") { try checkPanelConfiguration() }
         registry.add("notch.shape") { try checkShape() }
+        registry.add("notch.shape.radii") { try checkSurfaceRadii() }
+        registry.add("notch.confirm.placement") { try checkConfirmPlacement() }
+        registry.add("notch.confirm.at-target-model") { try await checkConfirmAtTargetModel() }
         registry.add("notch.model.states") { try checkModelStates() }
         registry.add("notch.model.steps-stream") { try checkStepStream() }
         registry.add("notch.model.confirm-allow") { try await checkConfirmAllow() }
@@ -90,7 +94,7 @@ enum NotchChecks {
         let rest = m.restSize
         try expect(
             rest == CGSize(
-                width: 179 + Tokens.Notch.earWidth * 2,
+                width: 179 + (Tokens.Notch.earWidth + Tokens.Notch.earRadius) * 2,
                 height: 32
             ),
             "rest size \(rest)"
@@ -333,6 +337,7 @@ enum NotchChecks {
 
     private static func checkShape() throws {
         let rect = CGRect(x: 0, y: 0, width: 200, height: 40)
+        let ear = Tokens.Notch.earRadius
         let notched = NotchShape(style: .notched).path(in: rect)
         let pill = NotchShape(style: .pill).path(in: rect)
 
@@ -346,10 +351,179 @@ enum NotchChecks {
                 && abs(pill.boundingRect.height - rect.height) < 0.01,
             "pill bounds \(pill.boundingRect)"
         )
-        try expect(notched.contains(CGPoint(x: 1, y: 1)), "notch top corner must be square")
+        // The top edge runs the full width and the fillet curves concavely
+        // down into the body, meeting its side tangentially.
+        try expect(notched.contains(CGPoint(x: ear / 4, y: 0.05)), "fillet must reach the top edge")
+        try expect(!notched.contains(CGPoint(x: ear / 4, y: ear / 2)), "fillet must be concave")
+        try expect(notched.contains(CGPoint(x: ear + 1, y: 1)), "body top corner must be square")
+        try expect(notched.contains(CGPoint(x: ear + 0.5, y: ear + 1)), "body side starts at the fillet's end")
+        try expect(!notched.contains(CGPoint(x: ear - 0.5, y: ear + 1)), "nothing outside the body below the fillet")
+        try expect(notched.contains(CGPoint(x: rect.maxX - ear / 4, y: 0.05)), "right fillet reaches the top edge")
+        try expect(!notched.contains(CGPoint(x: rect.maxX - ear / 4, y: ear / 2)), "right fillet is concave")
+        try expect(!notched.contains(CGPoint(x: ear + 1, y: 39)), "notch bottom corner must be rounded")
+        try expect(notched.contains(CGPoint(x: rect.midX, y: 39)), "notch bottom edge is filled")
         try expect(!pill.contains(CGPoint(x: 1, y: 1)), "pill top corner must be rounded")
-        try expect(!notched.contains(CGPoint(x: 1, y: 39)), "notch bottom corner must be rounded")
         try expect(!pill.contains(CGPoint(x: 1, y: 39)), "pill bottom corner must be rounded")
+
+        // Closed: no fillet, so the shape never spills past the hardware notch.
+        let closed = NotchShape(style: .notched, earRadius: 0, cornerRadius: Tokens.Notch.closedCornerRadius)
+            .path(in: rect)
+        try expect(closed.contains(CGPoint(x: 0.5, y: 0.5)), "closed notch has square top corners")
+        try expect(!closed.contains(CGPoint(x: 0.5, y: 39.5)), "closed notch has rounded bottom corners")
+
+        // Radii clamp so ears and corners never cross on tiny or odd rects.
+        let tiny = NotchShapeGeometry(
+            style: .notched,
+            rect: CGRect(x: 0, y: 0, width: 20, height: 6),
+            earRadius: 50,
+            cornerRadius: 50
+        )
+        try expect(tiny.ear == 3, "ear clamps to half the height: \(tiny.ear)")
+        try expect(tiny.body.width == 14, "body keeps a positive width: \(tiny.body)")
+        try expect(tiny.bottomRadius == 3, "corner clamps below the ear: \(tiny.bottomRadius)")
+        let capsule = NotchShapeGeometry(style: .pill, rect: rect, earRadius: 9, cornerRadius: 99)
+        try expect(capsule.ear == 0 && capsule.topRadius == 20, "pill clamps to a capsule")
+    }
+
+    private static func checkSurfaceRadii() throws {
+        let notch = notchedScreen
+        try expect(notch.closedSize == CGSize(width: 179, height: 32), "closed notch is the hardware notch")
+        try expect(
+            notch.surfaceRadii(for: .idle) == NotchSurfaceRadii(ear: 0, corner: Tokens.Notch.closedCornerRadius),
+            "closed radii"
+        )
+        try expect(
+            notch.surfaceRadii(for: .listening)
+                == NotchSurfaceRadii(ear: Tokens.Notch.earRadius, corner: Tokens.Notch.restCornerRadius),
+            "listening radii"
+        )
+        try expect(notch.surfaceRadii(for: .thinking) == notch.surfaceRadii(for: .listening), "thinking radii")
+        for card in [NotchPresentation.acting, .speaking, .confirm(confirm)] {
+            try expect(
+                notch.surfaceRadii(for: card)
+                    == NotchSurfaceRadii(ear: Tokens.Notch.earRadius, corner: Tokens.Notch.cornerRadius),
+                "card radii \(card)"
+            )
+        }
+        // The body past the fillets is exactly the hardware plus one ear each side.
+        let listening = try unwrap(notch.shapeFrame(for: .listening, contentHeight: 0))
+        let body = NotchShapeGeometry(
+            style: .notched,
+            rect: listening,
+            earRadius: Tokens.Notch.earRadius,
+            cornerRadius: Tokens.Notch.restCornerRadius
+        ).body
+        try expect(body.width == 179 + Tokens.Notch.earWidth * 2, "listening body width \(body.width)")
+        try expect(notch.contentInset == Tokens.Notch.earRadius, "notch content clears the fillets")
+
+        let plain = plainScreen
+        try expect(plain.closedSize == nil, "no closed shape without a notch")
+        try expect(plain.contentInset == 0, "the pill has no fillets")
+        try expect(
+            plain.surfaceRadii(for: .listening) == NotchSurfaceRadii(ear: 0, corner: Tokens.Notch.pillHeight / 2),
+            "resting pill is a capsule"
+        )
+        try expect(
+            plain.surfaceRadii(for: .acting) == NotchSurfaceRadii(ear: 0, corner: Tokens.Notch.cornerRadius),
+            "pill card radii"
+        )
+    }
+
+    // MARK: Confirm at the target
+
+    private static let mainDisplay = ConfirmScreen(
+        frame: CGRect(x: 0, y: 0, width: 1470, height: 956),
+        visibleFrame: CGRect(x: 0, y: 33, width: 1470, height: 844)
+    )
+    private static let rightDisplay = ConfirmScreen(
+        frame: CGRect(x: 1470, y: 0, width: 1920, height: 1080),
+        visibleFrame: CGRect(x: 1470, y: 25, width: 1920, height: 1055)
+    )
+
+    private static func checkConfirmPlacement() throws {
+        let card = CGSize(width: Tokens.Confirm.cardWidth, height: 120)
+        let screens = [mainDisplay, rightDisplay]
+        let gap = Tokens.Confirm.targetGap
+        let inset = Tokens.Confirm.screenInset
+
+        let middle = try unwrap(ConfirmPlacement.frame(target: CGPoint(x: 600, y: 400), cardSize: card, screens: screens))
+        try expect(middle.minY == 400 + gap, "card sits below the cursor: \(middle)")
+        try expect(middle.minX == 600 - Tokens.Spacing.l, "card lines up with the tip: \(middle)")
+        try expect(middle.size == card, "card keeps its measured size")
+        try expect(!middle.contains(CGPoint(x: 600, y: 400)), "card never covers the target")
+
+        let low = try unwrap(ConfirmPlacement.frame(target: CGPoint(x: 600, y: 860), cardSize: card, screens: screens))
+        try expect(low.maxY == 860 - gap, "card flips above near the bottom: \(low)")
+
+        let right = try unwrap(ConfirmPlacement.frame(target: CGPoint(x: 1460, y: 300), cardSize: card, screens: screens))
+        try expect(right.maxX == mainDisplay.frame.maxX - inset, "card clamps at the right edge: \(right)")
+
+        let left = try unwrap(ConfirmPlacement.frame(target: CGPoint(x: 2, y: 300), cardSize: card, screens: screens))
+        try expect(left.minX == inset, "card clamps at the left edge: \(left)")
+
+        let top = try unwrap(ConfirmPlacement.frame(target: CGPoint(x: 700, y: 5), cardSize: card, screens: screens))
+        try expect(top.minY >= mainDisplay.visibleFrame.minY + inset, "card stays below the menu bar: \(top)")
+
+        let external = try unwrap(ConfirmPlacement.frame(target: CGPoint(x: 2000, y: 500), cardSize: card, screens: screens))
+        try expect(rightDisplay.visibleFrame.contains(external), "card stays on the target's display: \(external)")
+
+        try expect(
+            ConfirmPlacement.frame(target: CGPoint(x: -50, y: 500), cardSize: card, screens: screens) == nil,
+            "an off-screen target falls back to the notch"
+        )
+        try expect(
+            ConfirmPlacement.frame(target: CGPoint(x: CGFloat.nan, y: 500), cardSize: card, screens: screens) == nil,
+            "a bad target falls back to the notch"
+        )
+        try expect(
+            ConfirmPlacement.frame(
+                target: CGPoint(x: 600, y: 400),
+                cardSize: CGSize(width: 2_000, height: 120),
+                screens: screens
+            ) == nil,
+            "a card that can't fit falls back to the notch"
+        )
+
+        // AppKit conversion round trip for the panel frame.
+        let appKit = ConfirmPlacement.appKitFrame(topLeft: middle, primaryHeight: 956)
+        try expect(
+            ConfirmPlacement.topLeftFrame(appKit: appKit, primaryHeight: 956) == middle,
+            "frame converts to AppKit and back"
+        )
+    }
+
+    private static func checkConfirmAtTargetModel() async throws {
+        let model = NotchModel()
+        model.state = .acting
+        let answer = Task { @MainActor in
+            await model.requestConfirm(
+                id: "t1",
+                text: "Send this message?",
+                target: .point(CGPoint(x: 10, y: 10)),
+                atTarget: true
+            )
+        }
+        try await waitForPending(model, id: "t1")
+        try expect(model.confirmAtTarget, "confirm is shown at the target")
+        try expect(model.presentation == .acting, "notch keeps the current state while the card asks")
+        model.resolveConfirm(allow: true)
+        let allowed = await answer.value
+        try expect(allowed, "allow resolves true")
+        try expect(!model.confirmAtTarget, "flag clears once answered")
+
+        let fallback = Task { @MainActor in
+            await model.requestConfirm(id: "t2", text: "Delete?", target: nil)
+        }
+        try await waitForPending(model, id: "t2")
+        try expect(!model.confirmAtTarget, "no target asks in the notch")
+        if case .confirm(let shown) = model.presentation {
+            try expect(shown.id == "t2", "notch shows the fallback question")
+        } else {
+            throw CheckFailure("notch should show the confirm card: \(model.presentation)")
+        }
+        model.resolveConfirm(allow: false)
+        let denied = await fallback.value
+        try expect(!denied, "deny resolves false")
     }
 
     // MARK: Model
@@ -513,6 +687,9 @@ enum NotchChecks {
     }
 
     private static func registerAccessibilitySurfaces(in registry: CheckRegistry) {
+        registry.addSurface("confirm-at-target", size: CGSize(width: 520, height: 320)) {
+            confirmAtTargetCanvas()
+        }
         registry.addSurface("notch-listening-reduce-motion") {
             renderCanvas(
                 metrics: notchedScreen,
@@ -557,6 +734,41 @@ enum NotchChecks {
                 reduceTransparency: true
             )
         }
+    }
+
+    /// #20: the question at its target, beside Flash's cursor and label,
+    /// over a stand-in Send button. Uses the live placement and card views.
+    private static func confirmAtTargetCanvas() -> AnyView {
+        let screen = OverlayScreen(
+            displayID: 1,
+            frame: CGRect(x: 0, y: 0, width: 520, height: 320),
+            scale: 2
+        )
+        let now = Date(timeIntervalSinceReferenceDate: 1_000)
+        let target = CGPoint(x: 150, y: 74)
+        var contents = OverlayContents()
+        contents.placeCursor(at: target)
+        contents.point(at: target, label: "Click Send", now: now.addingTimeInterval(-1.5), reduceMotion: false)
+        let estimate = CGSize(width: Tokens.Confirm.cardWidth, height: 132)
+        let frame = ConfirmPlacement.frame(
+            target: target,
+            cardSize: estimate,
+            screens: [ConfirmScreen(frame: screen.frame, visibleFrame: screen.frame)]
+        ) ?? .zero
+        return AnyView(
+            ZStack(alignment: .topLeading) {
+                Rectangle().fill(Color(nsColor: .windowBackgroundColor))
+                Button("Send") {}
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
+                    .position(x: target.x + Tokens.Spacing.s, y: target.y + Tokens.Spacing.xs)
+                OverlayStageView(screen: screen, contents: contents, now: now, cursorSize: .medium)
+                ConfirmCardView(confirm: NotchConfirm(id: "c1", text: "Send this message to Alex?"))
+                    .offset(x: frame.minX, y: frame.minY)
+            }
+            .environment(\.overlayOpaqueSurfaces, true)
+            .environment(\.notchPreviewMaterial, true)
+        )
     }
 
     /// A window-background stand-in behind the notch so light and dark captures

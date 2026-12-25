@@ -12,11 +12,26 @@ public struct OverlayScreen: Equatable, Sendable {
     public let frame: CGRect
     /// Backing scale, used to keep strokes sharp on Retina displays.
     public let scale: CGFloat
+    /// The part apps may use, in protocol global points: below the menu bar
+    /// and the notch, above the Dock. Labels and cards stay inside it.
+    public let visibleFrame: CGRect
 
-    public init(displayID: CGDirectDisplayID, frame: CGRect, scale: CGFloat) {
+    public init(
+        displayID: CGDirectDisplayID,
+        frame: CGRect,
+        scale: CGFloat,
+        visibleFrame: CGRect? = nil
+    ) {
         self.displayID = displayID
         self.frame = frame
         self.scale = scale
+        self.visibleFrame = visibleFrame.map { $0.intersection(frame) }
+            .flatMap { $0.isNull || $0.isEmpty ? nil : $0 } ?? frame
+    }
+
+    /// `visibleFrame` in the screen's local top-left points.
+    public var localVisibleFrame: CGRect {
+        visibleFrame.offsetBy(dx: -frame.minX, dy: -frame.minY)
     }
 }
 
@@ -143,7 +158,11 @@ public enum ScreenGeometry {
                     appKitFrame: screen.frame,
                     primaryHeight: primaryHeight
                 ),
-                scale: screen.backingScaleFactor
+                scale: screen.backingScaleFactor,
+                visibleFrame: OverlayGeometry.topLeftFrame(
+                    appKitFrame: screen.visibleFrame,
+                    primaryHeight: primaryHeight
+                )
             )
         }
     }

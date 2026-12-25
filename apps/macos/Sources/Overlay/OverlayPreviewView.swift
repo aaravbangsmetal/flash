@@ -10,6 +10,8 @@ public struct OverlayPreviewView: View {
     public enum Mode: Sendable {
         case marks
         case text
+        /// A label and a card against the right and bottom edges, clamped.
+        case edges
     }
 
     public let mode: Mode
@@ -46,6 +48,8 @@ public struct OverlayPreviewView: View {
             return marksContents()
         case .text:
             return textContents()
+        case .edges:
+            return edgeContents()
         }
     }
 
@@ -102,6 +106,25 @@ public struct OverlayPreviewView: View {
         return contents
     }
 
+    private func edgeContents() -> OverlayContents {
+        var contents = OverlayContents()
+        contents.placeCursor(at: CGPoint(x: 360, y: 60))
+        contents.point(
+            at: CGPoint(x: 360, y: 60),
+            label: "Click Download",
+            now: now.addingTimeInterval(-1.5),
+            reduceMotion: false
+        )
+        _ = contents.addText(
+            text: "This card was anchored at the bottom-right corner and moved up and left to stay on screen.",
+            anchor: CGPoint(x: 400, y: 410),
+            size: .medium,
+            pinned: true,
+            now: now.addingTimeInterval(-1)
+        )
+        return contents
+    }
+
     private func textContents() -> OverlayContents {
         var contents = OverlayContents()
         contents.placeCursor(at: CGPoint(x: 84, y: 88))
@@ -127,5 +150,54 @@ public struct OverlayPreviewView: View {
             now: now.addingTimeInterval(-1)
         )
         return contents
+    }
+}
+
+/// Flash's pointer enlarged on light, dark and coloured backgrounds, with a
+/// crosshair on each target point to show the tip is the hotspot.
+public struct CursorPointerPreview: View {
+    private let tiles: [Color] = [
+        Color(nsColor: .windowBackgroundColor),
+        Color(nsColor: .textBackgroundColor),
+        Color(nsColor: .systemGray),
+        Color(nsColor: .systemBlue),
+        Color(nsColor: .systemYellow),
+    ]
+
+    public init() {}
+
+    public var body: some View {
+        let side = Tokens.Cursor.size * Tokens.Marks.sizeExtraLargeScale * 2
+        HStack(spacing: 0) {
+            ForEach(Array(tiles.enumerated()), id: \.offset) { _, tile in
+                Canvas { context, size in
+                    let tip = CGPoint(x: size.width / 2 - side / 4, y: size.height / 2 - side / 2)
+                    var cross = Path()
+                    cross.move(to: CGPoint(x: tip.x - Tokens.Spacing.s, y: tip.y))
+                    cross.addLine(to: CGPoint(x: tip.x + Tokens.Spacing.s, y: tip.y))
+                    cross.move(to: CGPoint(x: tip.x, y: tip.y - Tokens.Spacing.s))
+                    cross.addLine(to: CGPoint(x: tip.x, y: tip.y + Tokens.Spacing.s))
+                    var local = context
+                    OverlayCanvas.drawPointer(
+                        at: tip,
+                        side: side,
+                        opacity: 1,
+                        increasedContrast: false,
+                        in: &local
+                    )
+                    context.stroke(cross, with: .color(.red), lineWidth: 1)
+                    // The real-size pointer below, as it appears on screen.
+                    var small = context
+                    OverlayCanvas.drawPointer(
+                        at: CGPoint(x: size.width / 2 - Tokens.Cursor.size / 4, y: size.height - Tokens.Cursor.size * 2),
+                        side: Tokens.Cursor.size,
+                        opacity: 1,
+                        increasedContrast: false,
+                        in: &small
+                    )
+                }
+                .background(tile)
+            }
+        }
     }
 }

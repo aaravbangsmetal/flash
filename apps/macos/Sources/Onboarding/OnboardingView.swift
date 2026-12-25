@@ -164,6 +164,7 @@ public struct OnboardingView<PermissionsStep: View, BrainStep: View>: View {
                 .keyboardShortcut(.defaultAction)
             }
         }
+        .controlSize(.large)
     }
 
     private var headline: String {

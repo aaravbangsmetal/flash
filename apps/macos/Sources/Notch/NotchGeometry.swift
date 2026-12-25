@@ -75,15 +75,47 @@ public struct NotchDisplayMetrics: Equatable, Sendable {
         cutout?.midX ?? screenSize.width / 2
     }
 
-    /// Listening and thinking size: the notch plus one ear each side, or the pill.
+    /// Listening and thinking size: the notch plus one ear each side, or the
+    /// pill. The concave fillets sit outside the ears, so the body itself is
+    /// exactly `earWidth` wider than the hardware on each side.
     public var restSize: CGSize {
         if let cutout {
             return CGSize(
-                width: cutout.width + Tokens.Notch.earWidth * 2,
+                width: cutout.width + (Tokens.Notch.earWidth + Tokens.Notch.earRadius) * 2,
                 height: cutout.height
             )
         }
         return CGSize(width: Tokens.Notch.pillWidth, height: Tokens.Notch.pillHeight)
+    }
+
+    /// The closed shape: exactly the hardware notch, so the black fill is
+    /// invisible against it. Nil where there is no notch; the pill hides.
+    public var closedSize: CGSize? {
+        cutout?.size
+    }
+
+    /// Fillet and bottom-corner radii for each presentation. The closed notch
+    /// has no fillet so it never spills past the hardware; the pill is a
+    /// capsule at rest and a rounded card when open.
+    public func surfaceRadii(for presentation: NotchPresentation) -> NotchSurfaceRadii {
+        switch (surface, presentation) {
+        case (.notch, .idle):
+            return NotchSurfaceRadii(ear: 0, corner: Tokens.Notch.closedCornerRadius)
+        case (.notch, .listening), (.notch, .thinking):
+            return NotchSurfaceRadii(ear: Tokens.Notch.earRadius, corner: Tokens.Notch.restCornerRadius)
+        case (.notch, _):
+            return NotchSurfaceRadii(ear: Tokens.Notch.earRadius, corner: Tokens.Notch.cornerRadius)
+        case (.pill, .idle), (.pill, .listening), (.pill, .thinking):
+            return NotchSurfaceRadii(ear: 0, corner: restSize.height / 2)
+        case (.pill, _):
+            return NotchSurfaceRadii(ear: 0, corner: Tokens.Notch.cornerRadius)
+        }
+    }
+
+    /// Horizontal inset that keeps content inside the shape's body, clear of
+    /// the concave fillets.
+    public var contentInset: CGFloat {
+        hasNotch ? Tokens.Notch.earRadius : 0
     }
 
     public var cardWidth: CGFloat {
@@ -103,7 +135,7 @@ public struct NotchDisplayMetrics: Equatable, Sendable {
     }
 
     public var cardHorizontalPadding: CGFloat {
-        Tokens.Spacing.l
+        Tokens.Spacing.l + contentInset
     }
 
     public var cardTopPadding: CGFloat {
@@ -190,6 +222,17 @@ public extension NotchDisplayMetrics {
             auxiliaryTopRight: screen.auxiliaryTopRightArea ?? .zero,
             safeAreaTop: screen.safeAreaInsets.top
         )
+    }
+}
+
+/// The two radii `NotchShape` animates between states.
+public struct NotchSurfaceRadii: Equatable, Sendable {
+    public let ear: CGFloat
+    public let corner: CGFloat
+
+    public init(ear: CGFloat, corner: CGFloat) {
+        self.ear = ear
+        self.corner = corner
     }
 }
 

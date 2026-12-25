@@ -72,10 +72,12 @@ public final class AppCoordinator {
         let overlay = OverlayPresenter()
         let elementStore = ElementStore()
         overlay.resolveElement = { reference in elementStore.center(for: reference) }
+        let notch = NotchPresenter()
+        notch.resolveElement = { reference in elementStore.center(for: reference) }
         let tools = ToolRegistry()
         FlashTools.registerAll(in: tools, overlay: overlay, elementStore: elementStore)
         self.init(
-            notch: NotchPresenter(),
+            notch: notch,
             overlay: overlay,
             sessionKeys: SessionKeyMonitor(),
             voice: VoiceController(),

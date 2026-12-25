@@ -20,7 +20,8 @@ public struct OverlayScreenView: View {
                 screen: screen,
                 contents: model.contents,
                 now: timeline.date,
-                cursorSize: SettingsKeys.cursorSize.read()
+                cursorSize: SettingsKeys.cursorSize.read(),
+                systemPointerHeight: NSCursor.arrow.image.size.height
             )
         }
         .frame(width: screen.frame.width, height: screen.frame.height)
@@ -34,6 +35,8 @@ public struct OverlayStageView: View {
     public let contents: OverlayContents
     public let now: Date
     public let cursorSize: CursorSize
+    /// The system arrow's height, when AppKit reports it; nil uses the token.
+    public let systemPointerHeight: CGFloat?
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -44,12 +47,18 @@ public struct OverlayStageView: View {
         screen: OverlayScreen,
         contents: OverlayContents,
         now: Date,
-        cursorSize: CursorSize
+        cursorSize: CursorSize,
+        systemPointerHeight: CGFloat? = nil
     ) {
         self.screen = screen
         self.contents = contents
         self.now = now
         self.cursorSize = cursorSize
+        self.systemPointerHeight = systemPointerHeight
+    }
+
+    private var cursorSide: CGFloat {
+        CursorMetrics.side(systemPointerHeight: systemPointerHeight, setting: cursorSize)
     }
 
     public var body: some View {
@@ -61,7 +70,7 @@ public struct OverlayStageView: View {
                     contents: contents,
                     now: now,
                     reduceMotion: reduceMotion,
-                    cursorSize: cursorSize,
+                    cursorSide: cursorSide,
                     increasedContrast: contrast == .increased,
                     in: &local
                 )
@@ -72,13 +81,13 @@ public struct OverlayStageView: View {
             ForEach(contents.texts) { text in
                 let opacity = contents.textOpacity(text, at: now)
                 if opacity > 0 {
-                    let origin = OverlayLayout.textOrigin(anchor: text.anchor, on: screen)
-                    OnScreenTextCard(
-                        text: text,
-                        opacity: opacity,
-                        reduceTransparency: reduceTransparency || opaqueSurfaces
-                    )
-                    .offset(x: origin.x, y: origin.y)
+                    MeasuredPlacement(kind: .text(anchor: text.anchor), screen: screen) {
+                        OnScreenTextCard(
+                            text: text,
+                            opacity: opacity,
+                            reduceTransparency: reduceTransparency || opaqueSurfaces
+                        )
+                    }
                 }
             }
 
@@ -86,17 +95,16 @@ public struct OverlayStageView: View {
                let label = contents.cursor.label,
                !label.isEmpty,
                frame.opacity > 0 {
-                let origin = OverlayLayout.labelOrigin(
-                    cursor: frame.point,
-                    on: screen,
-                    cursorSize: cursorSize
-                )
-                CursorLabelView(
-                    text: label,
-                    reduceTransparency: reduceTransparency || opaqueSurfaces
-                )
+                MeasuredPlacement(
+                    kind: .label(cursor: frame.point, cursorSide: cursorSide),
+                    screen: screen
+                ) {
+                    CursorLabelView(
+                        text: label,
+                        reduceTransparency: reduceTransparency || opaqueSurfaces
+                    )
                     .opacity(frame.opacity)
-                    .offset(x: origin.x, y: origin.y)
+                }
             }
         }
         .frame(width: screen.frame.width, height: screen.frame.height, alignment: .topLeading)
@@ -112,7 +120,7 @@ enum OverlayCanvas {
         contents: OverlayContents,
         now: Date,
         reduceMotion: Bool,
-        cursorSize: CursorSize,
+        cursorSide: CGFloat,
         increasedContrast: Bool,
         in context: inout GraphicsContext
     ) {
@@ -127,9 +135,14 @@ enum OverlayCanvas {
                 width: frame.diameter,
                 height: frame.diameter
             )
+            let accent = SystemColorName.accent.color
+            context.fill(
+                Path(ellipseIn: rect),
+                with: .color(accent.opacity(frame.opacity * Tokens.Cursor.rippleFillOpacity))
+            )
             context.stroke(
                 Path(ellipseIn: rect),
-                with: .color(SystemColorName.accent.color.opacity(frame.opacity)),
+                with: .color(accent.opacity(frame.opacity)),
                 style: StrokeStyle(lineWidth: Tokens.Cursor.rippleStroke * contrastScale)
             )
         }
@@ -146,19 +159,46 @@ enum OverlayCanvas {
         }
 
         if let frame = contents.cursor.frame(at: now), frame.opacity > 0 {
-            let side = Tokens.Cursor.size * CursorMotion.cursorScale(for: cursorSize)
-            let shape = Path(CursorShape.path(size: side, origin: frame.point))
-            context.fill(
-                shape,
-                with: .color(SystemColorName.accent.color.opacity(frame.opacity))
+            drawPointer(
+                at: frame.point,
+                side: cursorSide,
+                opacity: frame.opacity,
+                increasedContrast: increasedContrast,
+                in: &context
             )
-            context.stroke(
+        }
+    }
+
+    /// The pointer: accent fill, a white outline drawn inside the silhouette
+    /// so the tip stays exactly on the hotspot, and a soft shadow that lifts
+    /// it off light and dark content alike.
+    static func drawPointer(
+        at tip: CGPoint,
+        side: CGFloat,
+        opacity: Double,
+        increasedContrast: Bool,
+        in context: inout GraphicsContext
+    ) {
+        let shape = Path(CursorShape.path(size: side, origin: tip))
+        let outline = Tokens.Cursor.outline * OverlayStyle.contrastScale(increased: increasedContrast)
+        var shadowed = context
+        shadowed.opacity = opacity
+        shadowed.addFilter(
+            .shadow(
+                color: Color.black.opacity(Tokens.Cursor.shadowOpacity),
+                radius: Tokens.Cursor.shadowRadius,
+                x: 0,
+                y: Tokens.Cursor.shadowOffset
+            )
+        )
+        shadowed.drawLayer { layer in
+            layer.fill(shape, with: .color(SystemColorName.accent.color))
+            var rim = layer
+            rim.clip(to: shape)
+            rim.stroke(
                 shape,
-                with: .color(Color.primary.opacity(frame.opacity)),
-                style: StrokeStyle(
-                    lineWidth: Tokens.Cursor.outline * contrastScale,
-                    lineJoin: .round
-                )
+                with: .color(Color.white),
+                style: StrokeStyle(lineWidth: outline * 2, lineJoin: .round)
             )
         }
     }
@@ -177,41 +217,52 @@ enum OverlayCanvas {
             lineCap: .round,
             lineJoin: .round
         )
+        // A soft halo in the window background colour under every stroke, so a
+        // mark reads on busy content in light and dark.
+        let halo = Color(nsColor: .windowBackgroundColor)
+            .opacity(opacity * Tokens.Marks.haloOpacity)
+        let haloStyle = StrokeStyle(
+            lineWidth: strokeWidth + Tokens.Marks.haloWidth * 2,
+            lineCap: .round,
+            lineJoin: .round
+        )
+        let ink = GraphicsContext.Shading.color(baseColor.opacity(opacity))
 
         switch mark.kind {
         case .arrow:
             guard let to = mark.to else { return }
-            let path = Path(
-                MarkGeometry.arrowPath(
-                    from: mark.at,
-                    to: to,
-                    headLength: CursorMotion.arrowHeadLength(for: mark.style.size),
-                    headAngleDegrees: Tokens.Marks.arrowHeadAngle
-                )
+            let parts = MarkGeometry.arrowParts(
+                from: mark.at,
+                to: to,
+                headLength: CursorMotion.arrowHeadLength(for: mark.style.size),
+                headAngleDegrees: Tokens.Marks.arrowHeadAngle
             )
-            context.stroke(path, with: .color(baseColor.opacity(opacity)), style: lineStyle)
+            let shaft = Path(parts.shaft)
+            let head = Path(parts.head)
+            context.stroke(shaft, with: .color(halo), style: haloStyle)
+            context.stroke(head, with: .color(halo), style: haloStyle)
+            context.stroke(shaft, with: ink, style: lineStyle)
+            context.fill(head, with: ink)
+            // Round the head's corners to match the shaft's round caps.
+            context.stroke(head, with: ink, style: StrokeStyle(lineWidth: strokeWidth / 2, lineJoin: .round))
         case .circle:
             let rect = MarkGeometry.circleRect(
                 center: mark.at,
                 edge: mark.to,
                 minimumRadius: strokeWidth
             )
-            context.stroke(
-                Path(ellipseIn: rect),
-                with: .color(baseColor.opacity(opacity)),
-                style: lineStyle
-            )
+            let path = Path(ellipseIn: rect)
+            context.stroke(path, with: .color(halo), style: haloStyle)
+            context.stroke(path, with: ink, style: lineStyle)
         case .box:
             let rect = MarkGeometry.rect(from: mark.at, to: mark.to, minimum: strokeWidth)
             let radius = min(
                 Tokens.Marks.cornerRadius,
                 min(rect.width, rect.height) / 2
             )
-            context.stroke(
-                Path(roundedRect: rect, cornerRadius: radius),
-                with: .color(baseColor.opacity(opacity)),
-                style: lineStyle
-            )
+            let path = Path(roundedRect: rect, cornerRadius: radius, style: .continuous)
+            context.stroke(path, with: .color(halo), style: haloStyle)
+            context.stroke(path, with: ink, style: lineStyle)
         case .highlight:
             let rect = MarkGeometry.rect(from: mark.at, to: mark.to, minimum: strokeWidth)
             let radius = min(
@@ -219,15 +270,17 @@ enum OverlayCanvas {
                 min(rect.width, rect.height) / 2
             )
             context.fill(
-                Path(roundedRect: rect, cornerRadius: radius),
+                Path(roundedRect: rect, cornerRadius: radius, style: .continuous),
                 with: .color(baseColor.opacity(opacity * Tokens.Marks.highlightOpacity))
             )
         case .text:
             guard let string = mark.text, !string.isEmpty else { return }
             let styled = Text(string)
-                .font(OverlayStyle.font(for: mark.style.size))
+                .font(OverlayStyle.font(for: mark.style.size).weight(.semibold))
                 .foregroundStyle(baseColor.opacity(opacity))
-            context.draw(styled, at: mark.at, anchor: .topLeading)
+            var lifted = context
+            lifted.addFilter(.shadow(color: halo, radius: Tokens.Marks.haloWidth))
+            lifted.draw(styled, at: mark.at, anchor: .topLeading)
         }
     }
 }
@@ -264,6 +317,7 @@ struct CursorLabelView: View {
     var body: some View {
         Text(text)
             .font(.callout)
+            .fontWeight(.medium)
             .foregroundStyle(.primary)
             .lineLimit(1)
             .padding(.horizontal, Tokens.Spacing.m)
@@ -283,7 +337,7 @@ private struct OverlayOpaqueSurfacesKey: EnvironmentKey {
     static let defaultValue = false
 }
 
-extension EnvironmentValues {
+public extension EnvironmentValues {
     var overlayOpaqueSurfaces: Bool {
         get { self[OverlayOpaqueSurfacesKey.self] }
         set { self[OverlayOpaqueSurfacesKey.self] = newValue }
