@@ -1,6 +1,8 @@
 #!/bin/sh
 # Builds the core (debug) and the app, bundles dist/Flash Dev.app and launches
-# it. Pass --no-launch to stop before launching (used by checks).
+# it. Pass --no-launch to stop before launching (used by checks). The dev
+# bundle keeps one signing identity across rebuilds (FLASH_DEV_SIGNING), so
+# macOS keeps its permission grants.
 set -eu
 cd "$(dirname "$0")/.."
 
@@ -19,7 +21,7 @@ cargo build -p flash-core
 swift build --package-path apps/macos
 bin=$(swift build --package-path apps/macos --show-bin-path)
 
-scripts/bundle "dist/Flash Dev.app" "$bin/FlashApp" \
+FLASH_DEV_SIGNING=1 scripts/bundle "dist/Flash Dev.app" "$bin/FlashApp" \
   io.github.aaravbangsmetal.flash.dev 0.0.0 1
 
 if [ "$launch" = 1 ]; then

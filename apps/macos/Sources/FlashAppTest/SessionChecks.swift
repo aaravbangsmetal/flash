@@ -12,6 +12,71 @@ enum SessionChecks {
         registry.add("session.key-router") { try checkKeyRouter() }
         registry.add("session.timeout") { try checkTimeout() }
         registry.add("session.timeout-timer") { try await checkTimeoutTimer() }
+        registry.add("session.trust-tracker") { try checkTrustTracker() }
+        registry.add("session.monitors-reinstall-on-grant") { try await checkMonitorsReinstall() }
+    }
+
+    // MARK: Accessibility grant (#34)
+
+    private static func checkTrustTracker() throws {
+        var tracker = AccessibilityTrustTracker()
+        try expect(!tracker.update(trusted: true), "trusted at launch needs no reinstall")
+        try expect(!tracker.update(trusted: true), "staying trusted needs no reinstall")
+        try expect(!tracker.update(trusted: false), "losing trust is no reinstall")
+        try expect(tracker.update(trusted: true), "a new grant reinstalls")
+        try expect(!tracker.update(trusted: true), "only once per grant")
+
+        var untrusted = AccessibilityTrustTracker()
+        try expect(!untrusted.update(trusted: false), "untrusted at launch")
+        try expect(!untrusted.update(trusted: false), "still untrusted")
+        try expect(untrusted.update(trusted: true), "granted later reinstalls")
+    }
+
+    /// A fake installer and a scripted trust value: the monitors are
+    /// installed once at launch and reinstalled exactly once per grant, both
+    /// from an explicit re-check and from the live poll.
+    private static func checkMonitorsReinstall() async throws {
+        let installer = FakeKeyMonitors()
+        let trust = TrustValue()
+        let monitor = SessionKeyMonitor(
+            installer: installer,
+            isTrusted: { trust.value },
+            trustPollInterval: .milliseconds(20)
+        )
+        try expect(installer.installs == 1, "installed once at launch, got \(installer.installs)")
+        try expect(installer.removes == 0, "nothing removed at launch")
+
+        monitor.accessibilityMayHaveChanged()
+        try expect(installer.installs == 1, "no change, no reinstall")
+
+        trust.value = true
+        try await waitUntil("the poll didn't reinstall after the grant") { installer.installs == 2 }
+        try expect(installer.removes == 1, "the old monitors are removed first")
+        monitor.accessibilityMayHaveChanged()
+        try await Task.sleep(for: .milliseconds(100))
+        try expect(installer.installs == 2, "exactly one reinstall per grant, got \(installer.installs)")
+
+        trust.value = false
+        monitor.accessibilityMayHaveChanged()
+        try expect(installer.installs == 2, "revoking doesn't reinstall")
+        trust.value = true
+        monitor.accessibilityMayHaveChanged()
+        try expect(installer.installs == 3, "a second grant reinstalls once more")
+
+        // The reinstalled handler still drives the ⌃⌥ tap.
+        let started = Flag()
+        monitor.onStart = { started.value = true }
+        for event in [KeyInputEvent(kind: .flagsChanged(.control), time: 0),
+                      KeyInputEvent(kind: .flagsChanged([.control, .option]), time: 0.01),
+                      KeyInputEvent(kind: .flagsChanged(.control), time: 0.02),
+                      KeyInputEvent(kind: .flagsChanged([]), time: 0.03)] {
+            installer.send(event)
+        }
+        try expect(started.value, "the reinstalled monitor starts a session")
+
+        let quiet = FakeKeyMonitors()
+        _ = SessionKeyMonitor(installMonitors: false, installer: quiet, isTrusted: { false })
+        try expect(quiet.installs == 0, "installMonitors false installs nothing")
     }
 
     // MARK: ⌃⌥ tap
@@ -385,4 +450,30 @@ enum SessionChecks {
 @MainActor
 private final class Flag {
     var value = false
+}
+
+@MainActor
+private final class TrustValue {
+    var value = false
+}
+
+@MainActor
+private final class FakeKeyMonitors: KeyMonitorInstalling {
+    private(set) var installs = 0
+    private(set) var removes = 0
+    private var handler: (@MainActor (KeyInputEvent) -> Void)?
+
+    func install(_ handler: @escaping @MainActor (KeyInputEvent) -> Void) {
+        installs += 1
+        self.handler = handler
+    }
+
+    func remove() {
+        removes += 1
+        handler = nil
+    }
+
+    func send(_ event: KeyInputEvent) {
+        handler?(event)
+    }
 }

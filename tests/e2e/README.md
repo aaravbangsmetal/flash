@@ -29,10 +29,41 @@ launches it. On a first launch the welcome window opens. You can also reach
 everything from the sparkles in the menu bar: **Start Session** and
 **Settings…**.
 
-The dev app is signed ad hoc, so a rebuild can make macOS ask for permissions
-again. Grant them after your last build, and relaunch if macOS asks.
+The dev app is signed ad hoc with a fixed designated requirement
+(`identifier "io.github.aaravbangsmetal.flash.dev"`) and the microphone
+entitlement, so a grant made to one build still applies after a rebuild. See
+[release › signing and entitlements](../../docs/release.md#signing-and-entitlements).
+Check a build with:
+
+```sh
+codesign -d -r- --entitlements - "dist/Flash Dev.app"
+```
+
+It must print `designated => identifier "io.github.aaravbangsmetal.flash.dev"`
+and `com.apple.security.device.audio-input`.
 
 ## 2. Grant the permissions
+
+**Once, on a Mac that ran a dev build from before #36:** those builds were
+signed with a requirement that matched only that one build, so their grants
+no longer match and macOS may show Flash Dev as allowed while refusing it.
+Clear them once, before launching the new build:
+
+1. Quit Flash Dev if it is running (menu bar sparkles › Quit Flash).
+2. Run `tccutil reset All io.github.aaravbangsmetal.flash.dev`. This resets
+   only Flash Dev's own decisions.
+3. If Flash Dev is still listed in System Settings › Privacy & Security ›
+   Accessibility (or Screen & System Audio Recording), select it and click
+   **−** to remove it.
+4. Run `scripts/dev`, then grant each permission once as below. Later
+   rebuilds keep them.
+
+When a session starts, Flash asks for what it is missing in this order:
+Microphone, then Speech Recognition (both prompt in place), then
+Accessibility, which shows macOS's alert with a button to System Settings. A
+missing permission is named in the notch, and the session carries on by itself
+within a second of the grant, without a relaunch: the ⌃⌥ and Esc Esc monitors
+reinstall themselves the moment Accessibility is granted.
 
 Onboarding's permissions step or **Settings › Permissions** lists four rows:
 
@@ -126,14 +157,35 @@ in an issue. Numbers and IDs only.
 
 ## 7. If something fails
 
-- **Tapping ⌃⌥ does nothing:** check that Accessibility, Microphone and Speech
-  Recognition are green, and relaunch the app after granting them.
+- **Tapping ⌃⌥ does nothing:** check that Accessibility is green. ⌃⌥ is seen
+  through a global key monitor, which macOS only feeds when Flash is trusted
+  for Accessibility. If it is green but ⌃⌥ still does nothing, do the one-time
+  reset in step 2. **Start Session** in the menu bar works without it.
 - **The notch opens but no text arrives:** check the microphone input in
   System Settings › Sound and the Speech Recognition permission.
 - **Flash says to connect a model:** finish Settings › Brains, then start a new
   session. Instant requests like "open Notes" still work without a model.
 - **A step fails:** the notch card marks it failed. The session keeps going;
   **Esc Esc** ends it.
+- **Read Flash's log.** The app logs states, permission status, error codes and
+  timings, never your words, the screen, model replies or keys:
+
+  ```sh
+  /usr/bin/log show --last 10m --info --debug --style compact \
+    --predicate 'subsystem == "io.github.aaravbangsmetal.flash.dev"'
+  ```
+
+  Use `/usr/bin/log`, because zsh has a `log` builtin. To watch live, use
+  `/usr/bin/log stream --level debug --style compact` with the same
+  `--predicate`. Categories: `app`, `session`,
+  `permissions`, `voice`, `speech`, `core`, `tools`. A healthy turn shows
+  `listening ms=…`, `turn ended by=pause peak_dbfs=…`, `user.final sent`, then
+  `state` lines with `since_final_ms`. Failures carry a `code=`, such as
+  `listening failed code=microphone_denied`.
+- **macOS refused a permission:** `/usr/bin/log show --last 10m --predicate
+  'process == "tccd"' | grep flash.dev` shows why. A line about
+  `kTCCServiceAppleEvents` at launch is expected and harmless: Flash sends no
+  Apple Events.
 - Open an issue with the date, commit, task, what the notch showed, and any
   error code. Not the screen contents or your words.
 

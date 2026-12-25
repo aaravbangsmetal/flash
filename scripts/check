@@ -51,6 +51,12 @@ if [ -f apps/macos/Package.swift ]; then
   fi
   step "macos: app checks"
   swift run --package-path apps/macos flash-app-test
+  # Hardened runtime refuses the mic prompt without the entitlement, and an
+  # ad hoc dev build loses its grants without a named requirement.
+  step "macos: bundle and signature"
+  scripts/dev --no-launch
+  codesign -d -r- "dist/Flash Dev.app" 2>&1 |
+    grep -q 'designated => identifier "io.github.aaravbangsmetal.flash.dev"'
 else
   step "macos: app not created yet (P0.2), skipped"
 fi

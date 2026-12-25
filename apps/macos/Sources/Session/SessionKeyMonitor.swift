@@ -11,11 +11,43 @@ public protocol SessionControlling: SessionKeyMonitoring {
     func sessionDidStart()
     func sessionDidStop()
     func noteSpeech()
+    /// Re-reads Accessibility trust and reinstalls the key monitors on a new
+    /// grant (#34).
+    func accessibilityMayHaveChanged()
+}
+
+/// Installs and removes the key monitors. The app uses `SystemKeyMonitors`;
+/// the checks inject a fake, so no monitor is ever installed in a test.
+@MainActor
+public protocol KeyMonitorInstalling: AnyObject {
+    func install(_ handler: @escaping @MainActor (KeyInputEvent) -> Void)
+    func remove()
+}
+
+/// Decides when the global monitors must be reinstalled. A global key monitor
+/// installed before Accessibility is granted receives nothing, and macOS
+/// doesn't start delivering to it after the grant, so each change from not
+/// trusted to trusted needs exactly one reinstall (#34).
+public struct AccessibilityTrustTracker: Sendable, Equatable {
+    public private(set) var trusted: Bool?
+
+    public init() {}
+
+    /// Records the latest trust. Returns true exactly once per change from
+    /// not trusted to trusted; the first observation only sets the baseline.
+    public mutating func update(trusted now: Bool) -> Bool {
+        defer { trusted = now }
+        return trusted == false && now
+    }
 }
 
 /// Live ⌃⌥ tap and Esc Esc detector. The NSEvent monitors only feed the pure
 /// state machines; they never swallow an event, so a single Esc reaches the
 /// app the user is in.
+///
+/// `NSEvent.addGlobalMonitorForEvents` only delivers key events to an app
+/// trusted for Accessibility (see NSEvent.h), so while Flash isn't trusted it
+/// re-checks once a second and reinstalls the monitors the moment it is.
 @MainActor
 public final class SessionKeyMonitor: SessionControlling {
     public var onStart: (() -> Void)?
@@ -26,30 +58,68 @@ public final class SessionKeyMonitor: SessionControlling {
     private var router = SessionKeyRouter()
     private var timeout = SessionTimeout(duration: 0)
     private var timeoutTask: Task<Void, Never>?
-    nonisolated(unsafe) private var globalMonitor: Any?
-    nonisolated(unsafe) private var localMonitor: Any?
+    private let installer: (any KeyMonitorInstalling)?
+    private let isTrusted: @MainActor () -> Bool
+    private let trustPollInterval: Duration
+    private var trust = AccessibilityTrustTracker()
+    private var trustTask: Task<Void, Never>?
     private let defaults: UserDefaults
     private let now: @Sendable () -> TimeInterval
 
+    /// - Parameters:
+    ///   - installMonitors: false installs nothing and never checks trust.
+    ///   - installer: the monitors to install; the system ones by default.
+    ///   - isTrusted: Accessibility trust; `AXIsProcessTrusted` by default.
     public init(
         installMonitors: Bool = true,
         defaults: UserDefaults = .standard,
-        now: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
+        now: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+        installer: (any KeyMonitorInstalling)? = nil,
+        isTrusted: @escaping @MainActor () -> Bool = { AXIsProcessTrusted() },
+        trustPollInterval: Duration = .seconds(1)
     ) {
         self.defaults = defaults
         self.now = now
-        if installMonitors {
-            installEventMonitors()
-        }
+        self.isTrusted = isTrusted
+        self.trustPollInterval = trustPollInterval
+        self.installer = installMonitors ? (installer ?? SystemKeyMonitors()) : nil
+        guard let installer = self.installer else { return }
+        installer.install { [weak self] input in self?.handle(input) }
+        accessibilityMayHaveChanged()
     }
 
     deinit {
         timeoutTask?.cancel()
-        if let globalMonitor {
-            NSEvent.removeMonitor(globalMonitor)
+        trustTask?.cancel()
+    }
+
+    /// Re-reads Accessibility trust, reinstalls the monitors on a new grant,
+    /// and keeps checking while Flash isn't trusted. The coordinator calls it
+    /// after asking for Accessibility; the poll catches grants made later in
+    /// System Settings.
+    public func accessibilityMayHaveChanged() {
+        guard let installer else { return }
+        let trusted = isTrusted()
+        let changed = trust.trusted != trusted
+        if trust.update(trusted: trusted) {
+            installer.remove()
+            installer.install { [weak self] input in self?.handle(input) }
+            FlashLog.session.info("key monitors reinstalled after accessibility grant")
+        } else if changed {
+            FlashLog.session.info("accessibility trusted=\(trusted, privacy: .public)")
         }
-        if let localMonitor {
-            NSEvent.removeMonitor(localMonitor)
+        if trusted {
+            trustTask?.cancel()
+            trustTask = nil
+        } else if trustTask == nil {
+            let interval = trustPollInterval
+            trustTask = Task { [weak self] in
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: interval)
+                    guard !Task.isCancelled, let self else { return }
+                    self.accessibilityMayHaveChanged()
+                }
+            }
         }
     }
 
@@ -71,23 +141,6 @@ public final class SessionKeyMonitor: SessionControlling {
         guard timeout.isActive else { return }
         timeout.noteSpeech(at: now())
         scheduleTimeout()
-    }
-
-    private func installEventMonitors() {
-        let mask: NSEvent.EventTypeMask = [.flagsChanged, .keyDown, .keyUp]
-        globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: mask) { [weak self] event in
-            let input = KeyEventTranslator.translate(event)
-            Task { @MainActor [weak self] in
-                self?.handle(input)
-            }
-        }
-        localMonitor = NSEvent.addLocalMonitorForEvents(matching: mask) { [weak self] event in
-            let input = KeyEventTranslator.translate(event)
-            MainActor.assumeIsolated {
-                self?.handle(input)
-            }
-            return event
-        }
     }
 
     private func handle(_ event: KeyInputEvent) {
@@ -139,6 +192,50 @@ public final class SessionKeyMonitor: SessionControlling {
         timeoutTask?.cancel()
         timeoutTask = nil
         timeout.stop()
+    }
+}
+
+/// The real NSEvent monitors: a global one for other apps and a local one for
+/// Flash's own windows.
+@MainActor
+public final class SystemKeyMonitors: KeyMonitorInstalling {
+    nonisolated(unsafe) private var globalMonitor: Any?
+    nonisolated(unsafe) private var localMonitor: Any?
+
+    public init() {}
+
+    deinit {
+        if let globalMonitor {
+            NSEvent.removeMonitor(globalMonitor)
+        }
+        if let localMonitor {
+            NSEvent.removeMonitor(localMonitor)
+        }
+    }
+
+    public func install(_ handler: @escaping @MainActor (KeyInputEvent) -> Void) {
+        remove()
+        let mask: NSEvent.EventTypeMask = [.flagsChanged, .keyDown, .keyUp]
+        globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: mask) { event in
+            let input = KeyEventTranslator.translate(event)
+            Task { @MainActor in handler(input) }
+        }
+        localMonitor = NSEvent.addLocalMonitorForEvents(matching: mask) { event in
+            let input = KeyEventTranslator.translate(event)
+            MainActor.assumeIsolated { handler(input) }
+            return event
+        }
+    }
+
+    public func remove() {
+        if let globalMonitor {
+            NSEvent.removeMonitor(globalMonitor)
+        }
+        if let localMonitor {
+            NSEvent.removeMonitor(localMonitor)
+        }
+        globalMonitor = nil
+        localMonitor = nil
     }
 }
 

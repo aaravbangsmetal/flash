@@ -1,6 +1,33 @@
+import AVFoundation
 import Foundation
 
 public enum AudioLevel {
+    /// RMS of each `windowFrames`-long window, averaged across channels.
+    /// Runs on audio threads, so it only reads the buffer.
+    public static func windowRMS(in buffer: AVAudioPCMBuffer, windowFrames: Int) -> [Float]? {
+        guard let channelData = buffer.floatChannelData, windowFrames > 0 else { return nil }
+        let channelCount = Int(buffer.format.channelCount)
+        guard channelCount > 0 else { return nil }
+        let frameCount = Int(buffer.frameLength)
+        var result: [Float] = []
+        result.reserveCapacity((frameCount + windowFrames - 1) / windowFrames)
+        var offset = 0
+        while offset < frameCount {
+            let count = min(windowFrames, frameCount - offset)
+            var sum: Float = 0
+            for channelIndex in 0..<channelCount {
+                let pointer = UnsafeBufferPointer(
+                    start: channelData[channelIndex].advanced(by: offset),
+                    count: count
+                )
+                sum += rms(pointer)
+            }
+            result.append(sum / Float(channelCount))
+            offset += count
+        }
+        return result
+    }
+
     public static func rms(_ samples: [Float]) -> Float {
         samples.withUnsafeBufferPointer { rms($0) }
     }
