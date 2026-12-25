@@ -1,10 +1,13 @@
 import CoreBridge
 import CoreGraphics
 import Foundation
+import Overlay
 import Shared
+import Tools
 
-/// F0's own checks: the protocol types, the settings keys and the live C ABI
-/// path from `CoreClient` to typed events on the main actor.
+/// The app-side contract checks: the protocol types, the settings keys, the
+/// live C ABI path from `CoreClient` to typed events on the main actor, and
+/// P1.7's scripted end-to-end run through the real core with fake tools.
 @MainActor
 enum IntegrationChecks {
     static func register(in registry: CheckRegistry) {
@@ -13,6 +16,12 @@ enum IntegrationChecks {
         registry.add("core.not-in-session") { try await checkNotInSession() }
         registry.add("shared.settings-keys") { try checkSettingsKeys() }
         registry.add("shared.protocol-tools") { try checkProtocolTools() }
+        registry.add("integration.scripted-run") { try await checkScriptedRun() }
+        registry.add("integration.scripted-tool-failure") { try await checkScriptedToolFailure() }
+        registry.add("integration.screenshot-across-sessions") {
+            try await checkScreenshotAcrossSessions()
+        }
+        registry.add("integration.element-point") { try await checkElementPoint() }
     }
 
     // MARK: Event decoding
@@ -164,6 +173,305 @@ enum IntegrationChecks {
         throw CheckFailure("no tool call in \(events)")
     }
 
+    // MARK: Scripted end-to-end run
+
+    /// Drives the real `CoreClient` against the core's deterministic scripted
+    /// engine (selected by `FLASH_CORE_SCRIPTED=open_notes_and_write_hello`):
+    /// open Notes, read the screen, write "hello" into `#4`, then answer.
+    /// Fake tool handlers stand in for the app's real tools, so no live input
+    /// or Accessibility call ever runs.
+    private static func checkScriptedRun() async throws {
+        setenv("FLASH_CORE_SCRIPTED", "open_notes_and_write_hello", 1)
+        defer { unsetenv("FLASH_CORE_SCRIPTED") }
+
+        let trace = Trace()
+        let registry = ToolRegistry()
+        let appOpen = FakeTool(name: "app.open", result: ToolResult(ok: true), trace: trace)
+        let screenRead = FakeTool(
+            name: "screen.read",
+            result: ToolResult(
+                ok: true,
+                output: .string("#1 window \"Notes\"\n#4 text area \"Body\"")
+            ),
+            trace: trace
+        )
+        let setValue = FakeTool(name: "ui.set_value", result: ToolResult(ok: true), trace: trace)
+        registry.register(appOpen)
+        registry.register(screenRead)
+        registry.register(setValue)
+
+        let recorder = CoreRecorder(trace: trace, registry: registry)
+        let core = recorder.makeClient()
+        try expect(core.hello(tools: registry.names), "hello rejected")
+        try await waitUntil("the hello reply") {
+            recorder.events.contains { event in
+                if case .hello = event { return true }
+                return false
+            }
+        }
+        try expect(
+            core.config(
+                brain: BrainConfigMessage(kind: .openaiCompatible, model: "scripted"),
+                settings: [:]
+            ),
+            "config rejected"
+        )
+        try expect(core.sessionStart(), "session.start rejected")
+        try await waitUntil("listening") {
+            recorder.events.contains(.state(.listening))
+        }
+        try expect(core.userFinal("open Notes and write hello"), "user.final rejected")
+        try await waitUntil("the turn to end") {
+            recorder.events.filter { $0 == .state(.listening) }.count >= 2
+                && recorder.events.contains(.say(text: "Done.", done: false))
+        }
+
+        let summaries = recorder.events.compactMap(coreSummary)
+        let expected = [
+            "state:listening",
+            "state:thinking",
+            "state:acting",
+            "step:i1:running",
+            "tool.call:i1:app.open",
+            "step:i1:done",
+            "step:i2:running",
+            "tool.call:i2:screen.read",
+            "step:i2:done",
+            "step:i3:running",
+            "tool.call:i3:ui.set_value",
+            "step:i3:done",
+            "state:speaking",
+            "say:Done.:false",
+            "say::true",
+            "state:listening",
+        ]
+        try expect(summaries == expected, "core events were \(summaries)")
+
+        // The app's half of the order: state → step → tool.call → result → say.
+        let acting = try trace.index(of: "state:acting")
+        let firstStep = try trace.index(of: "step:i1:running")
+        let firstCall = try trace.index(of: "tool.call:i1:app.open")
+        let firstHandler = try trace.index(of: "tool.call:app.open")
+        let firstResult = try trace.index(of: "result:app.open:ok")
+        let firstDone = try trace.index(of: "step:i1:done")
+        let firstSay = try trace.index(of: "say:Done.:false")
+        try expect(
+            acting < firstStep && firstStep < firstCall && firstCall < firstHandler
+                && firstHandler < firstResult && firstResult < firstDone && firstDone < firstSay,
+            "order was \(trace.entries)"
+        )
+        for (id, name) in [("i1", "app.open"), ("i2", "screen.read"), ("i3", "ui.set_value")] {
+            let running = try trace.index(of: "step:\(id):running")
+            let call = try trace.index(of: "tool.call:\(id):\(name)")
+            let handler = try trace.index(of: "tool.call:\(name)")
+            let result = try trace.index(of: "result:\(name):ok")
+            let done = try trace.index(of: "step:\(id):done")
+            try expect(
+                running < call && call < handler && handler < result && result < done,
+                "order for \(name): \(trace.entries)"
+            )
+        }
+
+        // The fake handlers got the scripted arguments.
+        try expect(appOpen.argsSeen == ["name": .string("Notes")], "app.open args \(appOpen.argsSeen ?? [:])")
+        try expect(screenRead.argsSeen == [:], "screen.read args \(screenRead.argsSeen ?? [:])")
+        try expect(
+            setValue.argsSeen == ["target": .string("#4"), "text": .string("hello")],
+            "ui.set_value args \(setValue.argsSeen ?? [:])"
+        )
+        try expect(!recorder.events.contains { if case .error = $0 { true } else { false } }, "unexpected error")
+        try expect(!recorder.events.contains { if case .confirm = $0 { true } else { false } }, "unexpected confirm")
+    }
+
+    /// A failing tool marks its step failed, nothing asks for confirmation, and
+    /// the rest of the turn still runs to the answer and back to listening.
+    private static func checkScriptedToolFailure() async throws {
+        setenv("FLASH_CORE_SCRIPTED", "open_notes_and_write_hello", 1)
+        defer { unsetenv("FLASH_CORE_SCRIPTED") }
+
+        let trace = Trace()
+        let registry = ToolRegistry()
+        registry.register(FakeTool(name: "app.open", result: ToolResult(ok: true), trace: trace))
+        registry.register(
+            FakeTool(
+                name: "screen.read",
+                result: ToolResult(
+                    ok: true,
+                    output: .string("#1 window \"Notes\"\n#4 text area \"Body\"")
+                ),
+                trace: trace
+            )
+        )
+        registry.register(
+            FakeTool(
+                name: "ui.set_value",
+                result: ToolResult(
+                    ok: false,
+                    output: .object(["permission": .string("accessibility")]),
+                    error: "permission_missing"
+                ),
+                trace: trace
+            )
+        )
+
+        let recorder = CoreRecorder(trace: trace, registry: registry)
+        let core = recorder.makeClient()
+        try expect(core.hello(tools: registry.names), "hello rejected")
+        try await waitUntil("the hello reply") {
+            recorder.events.contains { event in
+                if case .hello = event { return true }
+                return false
+            }
+        }
+        try expect(
+            core.config(
+                brain: BrainConfigMessage(kind: .openaiCompatible, model: "scripted"),
+                settings: [:]
+            ),
+            "config rejected"
+        )
+        try expect(core.sessionStart(), "session.start rejected")
+        try await waitUntil("listening") {
+            recorder.events.contains(.state(.listening))
+        }
+        try expect(core.userFinal("open Notes and write hello"), "user.final rejected")
+        try await waitUntil("the turn to end") {
+            recorder.events.filter { $0 == .state(.listening) }.count >= 2
+                && recorder.events.contains(.say(text: "Done.", done: false))
+        }
+
+        let summaries = recorder.events.compactMap(coreSummary)
+        try expect(summaries.contains("step:i3:failed"), "no failed step: \(summaries)")
+        try expect(!summaries.contains("step:i3:done"), "failed step also marked done: \(summaries)")
+        try expect(summaries.last == "state:listening", "did not return to listening: \(summaries)")
+        try expect(trace.contains("result:ui.set_value:permission_missing"), "missing tool result")
+        let failed = try trace.index(of: "step:i3:failed")
+        let say = try trace.index(of: "say:Done.:false")
+        try expect(failed < say, "failure should come before the answer: \(trace.entries)")
+        try expect(!recorder.events.contains { if case .confirm = $0 { true } else { false } }, "unexpected confirm")
+    }
+
+    // MARK: Screenshots across sessions
+
+    /// The coordinator cleans up screenshots when a session ends. The store
+    /// must still work in the next session: the directory comes back and the
+    /// store stays tracked so the following session cleans it up too.
+    private static func checkScreenshotAcrossSessions() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("flash-integration-shots-\(UUID().uuidString)", isDirectory: true)
+        let directory = root.appendingPathComponent("shots", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let store = ScreenshotStore(directory: directory)
+        let registry = ToolRegistry()
+        FlashTools.registerAll(
+            in: registry,
+            permissions: AlwaysAllowed(),
+            screenshotStore: store,
+            capturer: FixtureCapturer(),
+            input: FixtureInput()
+        )
+
+        let first = await registry.run(name: "screen.shot", args: [:])
+        try expect(first.ok, "first screen.shot failed: \(String(describing: first.error))")
+        guard let firstPath = first.output?.objectValue?["path"]?.stringValue else {
+            throw CheckFailure("first screen.shot returned no path")
+        }
+        FlashTools.cleanUpTemporaryFiles()
+        try expect(!FileManager.default.fileExists(atPath: firstPath), "cleanup kept the first shot")
+
+        let second = await registry.run(name: "screen.shot", args: [:])
+        try expect(second.ok, "second screen.shot failed: \(String(describing: second.error))")
+        guard let secondPath = second.output?.objectValue?["path"]?.stringValue else {
+            throw CheckFailure("second screen.shot returned no path")
+        }
+        try expect(FileManager.default.fileExists(atPath: secondPath), "second shot missing")
+        let attributes = try FileManager.default.attributesOfItem(atPath: secondPath)
+        let mode = (attributes[.posixPermissions] as? NSNumber)?.intValue
+        try expect(mode == 0o600, "second shot mode \(mode.map(String.init) ?? "nil")")
+        FlashTools.cleanUpTemporaryFiles()
+        try expect(!FileManager.default.fileExists(atPath: secondPath), "cleanup kept the second shot")
+    }
+
+    // MARK: Element pointing
+
+    /// `screen.read` keeps each reference's centre from the Accessibility
+    /// frames, and `cursor.point` resolves `"#2"` through the same store into
+    /// the real overlay presenter's cursor. This is the app-side half of
+    /// "point at a button", with a fixture tree and no live AX call.
+    private static func checkElementPoint() async throws {
+        let tree = AXNode(
+            id: 0,
+            role: "AXWindow",
+            title: "Notes",
+            frame: AXRect(x: 0, y: 0, width: 800, height: 600),
+            children: [
+                AXNode(
+                    id: 1,
+                    role: "AXButton",
+                    title: "New Note",
+                    frame: AXRect(x: 40, y: 100, width: 80, height: 30)
+                ),
+            ]
+        )
+        let store = ElementStore()
+        let permissions = AlwaysAllowed()
+        let screenRead = ScreenReadTool(
+            permissions: permissions,
+            store: store,
+            reader: FixtureReader(treeRead: AXTreeRead(tree: tree, elements: [:])),
+            appPID: { _ in 1 }
+        )
+        let read = await screenRead.run(args: [:])
+        try expect(read.ok, "screen.read failed: \(String(describing: read.error))")
+        try expect(
+            read.output?.stringValue == "#1 window \"Notes\"\n#2 button \"New Note\"",
+            "screen text was \(String(describing: read.output))"
+        )
+        guard let center = store.center(for: "#2") else {
+            throw CheckFailure("no centre for #2")
+        }
+        try expect(center == CGPoint(x: 80, y: 115), "centre was \(center)")
+
+        let model = OverlayModel()
+        let screen = OverlayScreen(
+            displayID: 1,
+            frame: CGRect(x: 0, y: 0, width: 1440, height: 900),
+            scale: 2
+        )
+        let presenter = OverlayPresenter(
+            model: model,
+            screensProvider: { [screen] },
+            primaryHeightProvider: { 900 },
+            reduceMotion: { false },
+            pointerProvider: { nil },
+            windowFactory: nil,
+            resolveElement: { reference in store.center(for: reference) }
+        )
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("flash-integration-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let registry = ToolRegistry()
+        FlashTools.registerAll(
+            in: registry,
+            overlay: presenter,
+            permissions: permissions,
+            screenshotStore: ScreenshotStore(directory: directory),
+            elementStore: store
+        )
+        let pointed = await registry.run(
+            name: "cursor.point",
+            args: ["target": .string("#2"), "label": .string("New Note")]
+        )
+        try expect(pointed.ok, "cursor.point failed: \(String(describing: pointed.error))")
+        try expect(model.contents.cursor.isVisible, "cursor not visible")
+        try expect(
+            model.contents.cursor.position == center,
+            "cursor at \(String(describing: model.contents.cursor.position))"
+        )
+        try expect(model.contents.cursor.label == "New Note", "label \(String(describing: model.contents.cursor.label))")
+    }
+
     // MARK: Settings keys
 
     private static func checkSettingsKeys() throws {
@@ -223,6 +531,159 @@ enum IntegrationChecks {
             try expect(names.contains(required), "missing \(required)")
         }
     }
+}
+
+// MARK: Scripted-run helpers
+
+/// A main-actor recording of the real `CoreClient`'s events. Each `tool.call`
+/// runs through the injected `ToolRegistry`, so fake handlers stand in for
+/// the app's tools, then its result is sent back to the core.
+@MainActor
+private final class CoreRecorder {
+    let trace: Trace
+    private(set) var events: [CoreEvent] = []
+    private let registry: ToolRegistry
+    private var core: CoreClient?
+
+    init(trace: Trace, registry: ToolRegistry) {
+        self.trace = trace
+        self.registry = registry
+    }
+
+    func makeClient() -> CoreClient {
+        let client = CoreClient { [weak self] event in
+            self?.receive(event)
+        }
+        core = client
+        return client
+    }
+
+    private func receive(_ event: CoreEvent) {
+        events.append(event)
+        trace.record(coreSummary(event) ?? "hello")
+        guard case .toolCall(let id, let name, let args) = event else { return }
+        Task { [weak self] in
+            guard let self else { return }
+            let result = await self.registry.run(name: name, args: args)
+            let outcome = result.ok ? "ok" : (result.error ?? "failed")
+            self.trace.record("result:\(name):\(outcome)")
+            self.core?.toolResult(
+                id: id,
+                ok: result.ok,
+                output: result.output,
+                error: result.error
+            )
+        }
+    }
+}
+
+/// Stands in for one of the app's tools. Records the call and its result so
+/// the checks can prove the order, and never touches live input.
+@MainActor
+private final class FakeTool: ToolHandling {
+    let name: String
+    let result: ToolResult
+    private let trace: Trace
+    private(set) var argsSeen: JSONObject?
+
+    init(name: String, result: ToolResult, trace: Trace) {
+        self.name = name
+        self.result = result
+        self.trace = trace
+    }
+
+    func run(args: JSONObject) async -> ToolResult {
+        argsSeen = args
+        trace.record("tool.call:\(name)")
+        let outcome = result.ok ? "ok" : (result.error ?? "failed")
+        trace.record("result:\(name):\(outcome)")
+        return result
+    }
+}
+
+private struct FixtureReader: AXTreeReading {
+    let treeRead: AXTreeRead
+
+    func read(pid: Int32, maxDepth: Int, maxNodes: Int) async -> AXTreeRead? {
+        treeRead
+    }
+}
+
+@MainActor
+private final class AlwaysAllowed: ToolPermissions {
+    var hasAccessibility: Bool { true }
+    var hasScreenRecording: Bool { true }
+}
+
+private struct FixtureCapturer: ScreenCapturing {
+    func capture(displayID: CGDirectDisplayID, region: CGRect?) async throws -> CapturedScreen {
+        CapturedScreen(pngData: Data([0x89, 0x50, 0x4E, 0x47]), width: 10, height: 10, scale: 1)
+    }
+}
+
+/// Swallows any synthetic input instead of posting it; `screen.shot` never sends any.
+@MainActor
+private final class FixtureInput: InputPosting {
+    var pointerLocation: CGPoint { .zero }
+    func warpPointer(to point: CGPoint) {}
+    func post(_ event: CGEvent) {}
+}
+
+@MainActor
+private final class Trace {
+    private(set) var entries: [String] = []
+
+    func record(_ entry: String) {
+        entries.append(entry)
+    }
+
+    func contains(_ entry: String) -> Bool {
+        entries.contains(entry)
+    }
+
+    func index(of entry: String) throws -> Int {
+        guard let index = entries.firstIndex(of: entry) else {
+            throw CheckFailure("missing \(entry) in trace \(entries)")
+        }
+        return index
+    }
+}
+
+private func coreSummary(_ event: CoreEvent) -> String? {
+    switch event {
+    case .hello:
+        return nil
+    case .state(let state):
+        return "state:\(state.rawValue)"
+    case .step(let id, _, let status):
+        return "step:\(id):\(status.rawValue)"
+    case .toolCall(let id, let name, _):
+        return "tool.call:\(id):\(name)"
+    case .say(let text, let done):
+        return "say:\(text):\(done)"
+    case .audio:
+        return "audio"
+    case .confirm(let id, _, _):
+        return "confirm:\(id)"
+    case .error(let code, _):
+        return "error:\(code.rawValue)"
+    case .unknown(let type):
+        return "unknown:\(type)"
+    }
+}
+
+@MainActor
+private func waitUntil(
+    _ description: String,
+    timeout: Duration = .seconds(8),
+    _ predicate: @MainActor () -> Bool
+) async throws {
+    let deadline = ContinuousClock.now + timeout
+    while ContinuousClock.now < deadline {
+        if predicate() { return }
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    throw CheckFailure("timed out waiting for \(description)")
 }
 
 @MainActor
