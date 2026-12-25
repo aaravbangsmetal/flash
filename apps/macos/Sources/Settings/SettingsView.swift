@@ -48,7 +48,7 @@ public enum SettingsSection: String, CaseIterable, Identifiable, Hashable, Senda
 public struct SettingsView: View {
     @State private var model: SettingsModel
     @State private var brain: BrainSetupModel
-    @State private var selection: SettingsSection?
+    @State private var selection: SettingsSection? = .general
 
     private let coreVersion: String
     private let permissionService: any PermissionService
@@ -57,10 +57,12 @@ public struct SettingsView: View {
     private let history: any HistoryClearing
     private let appInfo: AppInfo
     private let sectionRequest: SettingsSection?
+    private let sectionRequestGeneration: Int
 
     public init(
         coreVersion: String = "",
         sectionRequest: SettingsSection? = nil,
+        sectionRequestGeneration: Int = 0,
         onSettingsChanged: @escaping @MainActor () -> Void = {}
     ) {
         self.init(
@@ -72,7 +74,8 @@ public struct SettingsView: View {
             launch: SystemLaunchAtLogin(),
             history: SystemHistoryClearer(),
             appInfo: .current,
-            sectionRequest: sectionRequest
+            sectionRequest: sectionRequest,
+            sectionRequestGeneration: sectionRequestGeneration
         )
     }
 
@@ -85,7 +88,8 @@ public struct SettingsView: View {
         launch: any LaunchAtLoginControlling,
         history: any HistoryClearing,
         appInfo: AppInfo,
-        sectionRequest: SettingsSection? = nil
+        sectionRequest: SettingsSection? = nil,
+        sectionRequestGeneration: Int = 0
     ) {
         _model = State(initialValue: model)
         _brain = State(initialValue: brain)
@@ -96,6 +100,7 @@ public struct SettingsView: View {
         self.history = history
         self.appInfo = appInfo
         self.sectionRequest = sectionRequest
+        self.sectionRequestGeneration = sectionRequestGeneration
         _selection = State(initialValue: sectionRequest ?? .general)
     }
 
@@ -117,8 +122,8 @@ public struct SettingsView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
         .frame(minWidth: Tokens.Settings.windowMinWidth, minHeight: Tokens.Settings.windowMinHeight)
-        .onChange(of: sectionRequest, initial: true) { _, section in
-            if let section { selection = section }
+        .onChange(of: sectionRequestGeneration) { _, _ in
+            if let sectionRequest { selection = sectionRequest }
         }
     }
 

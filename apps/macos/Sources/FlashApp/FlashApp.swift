@@ -35,7 +35,8 @@ struct FlashApp: App {
         Settings {
             SettingsView(
                 coreVersion: coordinator.coreVersion,
-                sectionRequest: coordinator.settingsRequest?.section
+                sectionRequest: coordinator.settingsRequest?.section,
+                sectionRequestGeneration: coordinator.settingsRequest?.generation ?? 0
             ) {
                 coordinator.configChanged()
             }
