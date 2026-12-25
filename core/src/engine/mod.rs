@@ -265,6 +265,7 @@ mod tests {
             base_url: None,
             model: "test".into(),
             api_key: None,
+            ..BrainConfig::default()
         }
     }
 
@@ -337,6 +338,7 @@ mod tests {
             base_url: Some("http://localhost:11434/v1".into()),
             model: "local".into(),
             api_key: None,
+            ..BrainConfig::default()
         };
         let mut engine = build(&openai, &[]).expect("openai engine");
         assert_eq!(engine.start(&openai, &[]), Ok(()));

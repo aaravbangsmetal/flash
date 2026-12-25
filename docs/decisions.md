@@ -118,7 +118,7 @@ Format: **context**, **decision**, **consequences**.
   - The keys still live only in memory; requests carry them in headers and `Debug` redacts them.
   - Compile time and binary size grow with the TLS stack, and the Mac app links it through the static library.
 
-## D14. Settings lists models directly from the provider
+## D14. Settings lists models directly from the provider (superseded by D19)
 
 - **Context:** P1.6's Test connection needs the provider's model list. P1.5's core now has `engine::models` and provider clients, but the protocol, `include/flash_core.h` and the C ABI expose no model-list message, and protocol changes must land in a separate PR first (AGENTS.md rule 3).
 - **Decision:** For now, Settings › Brains asks the selected provider's model endpoint directly with `URLSession` (OpenAI-compatible `/models`, Anthropic `/v1/models`, Gemini `/v1beta/models` with its key in `x-goog-api-key`). The key goes only to that provider, is never logged, and never appears in a URL; requests over plain HTTP are allowed only for localhost. The request builder and response parsers are pure and tested on recorded fixtures.
@@ -166,3 +166,49 @@ Format: **context**, **decision**, **consequences**.
   - Echo cancellation has Flash's voice as its reference. An interrupt stops the player and drops every scheduled buffer at once.
   - Muting in the middle of an answer cuts the rest of the sentence that was playing on the mic's engine; the next sentence plays on the output-only engine.
   - The barge-in threshold still needs measuring live on speakers and headphones (#32).
+
+## D19. Model lists and connection tests go through the core
+
+- **Context:** D14 sent Test connection's model-list request from the app with `URLSession`, so the key passed through Settings memory for that request and the app carried provider HTTP code. The protocol now has a request/response pair, and the core already has the provider clients and pagination.
+- **Decision:** `brain.models` asks the core for a provider's models and `brain.models.result` returns sorted, unique ids or a safe provider error. `openai_compatible`, `openai_realtime` (OpenAI's own list) and `anthropic` use the existing clients and pagination; other routes answer `unsupported` until their adapters land. The core runs the blocking request on a worker thread and wakes the core thread with the result, so `flash_core_send` and sessions never wait on the network. Settings › Brains uses a core-backed probe; the app has no provider HTTP code and D14 is gone.
+- **Consequences:**
+  - The key goes only from the Keychain to the core to the provider, and errors carry a safe code and HTTP status only.
+  - `brain.models` works outside a session, so Settings and onboarding can test a connection at any time.
+  - Model lists for Gemini, Bedrock, Vertex and Azure OpenAI appear when their engines do (P2.4).
+
+## D20. The safety gate trusts the screen header and element frames
+
+- **Context:** The gate judged steps from screen text alone, so a point click could miss a Send button's rule and a step inside a blocked app was not refused. `screen.read` now starts with `app "<name>" <bundle id>` and gives each element its `@x,y,w,h` frame.
+- **Decision:**
+  - The gate denies `ui.*`, `cursor.*` and `draw.*` while the latest read's app matches Settings › Control's blocked list by name or bundle id.
+  - A read without a usable header means the app is unknown, so those tools ask unless an asking-first category already asks.
+  - A `{x, y}` target maps to the smallest element whose frame contains it and then follows the same category rules as its `#N` reference.
+  - With no read since the session started, the old rules apply: targets by reference are checked when a read exists, and blind calls stay allowed.
+- **Consequences:**
+  - A click by point and the same click by reference get the same verdict, and no step runs inside a blocked app.
+  - Until every shell emits the header, acting steps after `screen.read` ask first. That is the safe default.
+
+## D21. Cloud speech goes through the core with bounded audio
+
+- **Context:** P2.8 adds cloud speech-to-text and provider voices. Keys must stay in core memory and never pass through app HTTP code or logs.
+- **Decision:**
+  - `config.speech` carries the optional transcribe and synthesize providers (kind, base URL, model, voice, key); `Debug` redacts the key.
+  - `speech.transcribe`/`speech.transcript` and `speech.synthesize`/`speech.audio` are one-request, one-result pairs with safe provider error codes.
+  - Audio limits are part of the contract: mono 16-bit PCM at 8–48 kHz, at most 60 seconds and 8 MiB decoded in; synthesis text at most 4,096 characters and at most 8 MiB decoded out.
+  - Apple's on-device speech and system voices stay in the app and never use these messages.
+- **Consequences:**
+  - Cloud speech and voice keys never leave the core.
+  - Oversized requests fail fast with `too_large`; no audio, text or key is logged.
+  - The app half (P2.8) and the core provider handlers build on these messages; until the handlers land a configured provider answers `unsupported`.
+
+## D22. Cloud route fields and live frames stay small and in memory
+
+- **Context:** The phase 2 routes need region, project, endpoint and credential fields on the brain config, and Gemini Live can take a low-rate screen feed. Both touch secrets and screen content.
+- **Decision:**
+  - `BrainConfig` gains a boxed `CloudConfig` with `region`, `project`, `endpoint`, `api_version`, `access_key_id`, `secret_access_key`, `session_token` and `access_token`, serialized flat inside `brain`. Every secret is redacted in `Debug`; the box keeps the common config small on the core channel.
+  - `user.frame` is at most one frame a second, 1,024 pixels on its longest side and 512 KiB of JPEG. The core rejects frames outside the limits with `bad_message` and drops faster ones.
+  - Frames are only for live engines that take video; other engines ignore them.
+- **Consequences:**
+  - Cloud credentials follow the same Keychain → core-memory rule as API keys.
+  - A runaway frame feed can't grow memory or spend a live session's bandwidth.
+  - The app side of the frame feed (P2.2) captures and sends within these limits.
