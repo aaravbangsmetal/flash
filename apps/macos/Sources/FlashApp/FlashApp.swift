@@ -1,5 +1,6 @@
 import AppKit
 import CoreBridge
+import Onboarding
 import Settings
 import Shared
 import SwiftUI
@@ -28,7 +29,18 @@ struct FlashApp: App {
         .menuBarExtraStyle(.menu)
 
         Settings {
-            PlaceholderSettingsView()
+            SettingsView(coreVersion: coordinator.coreVersion) {
+                coordinator.configChanged()
+            }
         }
+
+        OnboardingScene(
+            permissionsStep: { PermissionsPanel() },
+            brainStep: {
+                BrainSetupPanel {
+                    coordinator.configChanged()
+                }
+            }
+        )
     }
 }

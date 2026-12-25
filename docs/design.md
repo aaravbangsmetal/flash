@@ -94,6 +94,11 @@ Phase 0 creates `Design/Tokens.swift` with the tokens below. Add new tokens here
 | `marks.highlightOpacity`, `marks.fadeDuration`, `marks.textWidth` | Highlight fill, mark fade and on-screen text width |
 | `marks.increasedContrastScale` | Heavier strokes under Increase Contrast |
 | `spacing.xs` … `spacing.xl` | Layout |
+| `layout.cardRadius` | Glass card corners |
+| `settings.windowMinWidth`, `settings.windowMinHeight`, `settings.sidebarMinWidth` … `settings.sidebarMaxWidth` | Settings window and sidebar |
+| `onboarding.windowWidth`, `onboarding.windowHeight`, `onboarding.progressWidth` | First-launch window |
+| `permissions.pollInterval` | Permission status refresh while visible |
+| `brains.testTimeout`, `brains.modelListHeight` | Test connection limit and model list height |
 
 ## Evidence for UI changes
 
