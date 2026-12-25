@@ -28,7 +28,7 @@ The notch always shows exactly one state:
 |---|---|---|
 | `idle` | No session | The notch only, nothing added |
 | `listening` | Waiting for you | Slightly wider, live voice level |
-| `thinking` | Waiting for the brain | Soft shimmer along the edge |
+| `thinking` | Waiting for the brain | Slightly wider, with a progress indicator |
 | `acting` | Running steps | Expands into a card with live steps |
 | `speaking` | Answering | Card with the answer text, the voice level of its own speech |
 
