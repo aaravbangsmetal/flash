@@ -1,0 +1,12 @@
+#!/bin/sh
+# Creates or updates the repository's labels from .github/labels.tsv.
+# Needs the GitHub CLI, signed in with write access.
+set -eu
+cd "$(dirname "$0")/.."
+
+repo=${1:-aaravbangsmetal/flash}
+tab=$(printf '\t')
+grep -v '^#' .github/labels.tsv | while IFS="$tab" read -r name color description; do
+  [ -z "$name" ] && continue
+  gh label create "$name" --repo "$repo" --color "$color" --description "$description" --force
+done

@@ -1,0 +1,34 @@
+name: Task
+description: A planned piece of work, usually a task from docs/phases.md.
+labels: [task]
+body:
+  - type: input
+    id: id
+    attributes:
+      label: Task ID
+      description: From docs/phases.md, e.g. P1.2. Leave empty for work outside the phases.
+  - type: textarea
+    id: goal
+    attributes:
+      label: Goal
+    validations:
+      required: true
+  - type: textarea
+    id: owns
+    attributes:
+      label: Owned paths
+      description: Files and folders this task may change.
+    validations:
+      required: true
+  - type: textarea
+    id: needs
+    attributes:
+      label: Needs first
+      description: Tasks or issues that must land before this one.
+  - type: textarea
+    id: done
+    attributes:
+      label: Done when
+      description: Checkable conditions. Copy them from docs/phases.md for phase tasks.
+    validations:
+      required: true

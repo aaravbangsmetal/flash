@@ -1,0 +1,106 @@
+# Decisions
+
+Each entry records a choice that would be expensive to reverse. Add one before you change any of these:
+- process model or the protocol;
+- a dependency;
+- a security or privacy boundary;
+- a speed rule in [brains](brains.md#speed).
+
+New entries go at the end, with the next number.
+
+Format: **context**, **decision**, **consequences**.
+
+## D1. Rust core, native apps
+
+- **Context:** Flash ships on macOS first, then Windows and Linux. About 60% of the logic is the same on every platform: sessions, engines, streaming, tools and safety.
+- **Decision:** The shared logic is a Rust crate, `flash-core`. Each platform gets a native app: Swift with SwiftUI and AppKit on the Mac.
+- **Consequences:**
+  - Rust's libraries cover the hard network work: streaming HTTP, WebSockets and TLS.
+  - The core can be built and tested on any OS.
+  - Each app is still written natively, so it feels at home.
+
+## D2. One process, C ABI, JSON messages
+
+- **Context:** Helper daemons and local servers add latency, startup cost and failure modes.
+- **Decision:** The core is a static library inside the app. They talk through four C functions that pass JSON messages ([protocol](protocol.md)).
+- **Consequences:**
+  - Calls take microseconds.
+  - The same contract works from Swift, C# or C on Windows and Linux.
+  - JSON costs a little CPU, but it's easy to log, test and evolve, and the messages are small.
+
+## D3. macOS 26 or later
+
+- **Context:** macOS 26 brings `SpeechAnalyzer` (fast, streaming, on-device speech) and Liquid Glass.
+- **Decision:** The minimum is macOS 26.
+- **Consequences:** less fallback code, and the best speech and look. Older Macs aren't supported.
+
+## D4. Accessibility before pixels
+
+- **Context:** Screenshots and vision models are slow and approximate.
+- **Decision:**
+  - Flash reads apps through the Accessibility tree and acts on elements by reference.
+  - Screenshots are a fallback.
+  - Synthetic mouse and keyboard input are the last resort.
+- **Consequences:**
+  - It's fast and exact in native apps.
+  - Canvas apps and games are slower and less precise.
+
+## D5. Two engine kinds, one tool set
+
+- **Context:** Only live models can act while you're still talking, but most users have text-model keys or subscriptions.
+- **Decision:** Live engines and text engines (with Apple's speech-to-text and voices) share the same tools, safety gate, cursor and notch.
+- **Consequences:** a new route is one adapter. The live feel needs a live-capable key.
+
+## D6. The notch is home
+
+- **Context:** Flash should feel built into the Mac.
+- **Decision:**
+  - Flash's surface grows out of the notch as a solid black shape that joins the hardware.
+  - Without a notch, it's a glass pill at the top centre.
+- **Consequences:** this is the one custom-drawn surface allowed by [design](design.md#rules). Its geometry is read from the screen.
+
+## D7. Keys in the Keychain, memory only in the core
+
+- **Decision:**
+  - The app stores keys in the Keychain and passes them to the core in `config`.
+  - The core never writes or logs them, and `Debug` output redacts them.
+- **Consequences:** a key never appears on disk outside the Keychain.
+
+## D8. Open contribution
+
+- **Context:** Flash is open source and wants contributors.
+- **Decision:**
+  - Anyone can open issues and pull requests; there's no vouching step.
+  - GitHub asks a maintainer to approve CI for a first-time contributor's pull request.
+  - Maintainers review and merge.
+- **Consequences:** low friction for newcomers, while maintainers still gate what runs in CI and what merges.
+
+## D9. Direct download, not the Mac App Store
+
+- **Context:** The App Store sandbox doesn't allow controlling other apps.
+- **Decision:** Flash ships as a direct download from GitHub Releases, signed and notarised once signing is set up.
+- **Consequences:**
+  - No App Store distribution.
+  - Updates come through GitHub Releases, plus auto-update later (P2.9).
+
+## D10. Dependencies
+
+- **Decision:**
+  - Each dependency is justified here, in the same PR that adds it, together with its license.
+  - The core starts with `serde` and `serde_json` (MIT/Apache-2.0).
+  - Networking crates (`tokio`, `reqwest`, `tokio-tungstenite`) are added with P1.5 and get an entry then.
+  - The Mac app uses only Apple frameworks unless an entry says otherwise.
+
+## D11. No Claude subscription route
+
+- **Context:** Anthropic's terms don't allow third-party apps to use claude.ai sign-in without approval.
+- **Decision:** Anthropic models are supported through API keys only.
+- **Consequences:** revisit this if Anthropic offers an approved way.
+
+## D12. Codex route through the user's own install
+
+- **Context:** ChatGPT-plan users want to use their plan.
+- **Decision:** Flash runs the user's installed, signed-in `codex` CLI in the background. It never handles their ChatGPT credentials itself.
+- **Consequences:**
+  - It's slower than direct APIs because of Codex's own agent loop.
+  - It depends on Codex's interface staying stable.

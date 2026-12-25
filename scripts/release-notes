@@ -1,0 +1,29 @@
+#!/bin/sh
+# Release notes from Conventional Commit subjects between two refs.
+#   scripts/release-notes v0.1.0 v0.2.0
+#   scripts/release-notes "" v0.1.0     (first release: everything up to it)
+set -eu
+cd "$(dirname "$0")/.."
+
+from=${1:-}
+to=${2:-HEAD}
+range=$to
+[ -n "$from" ] && range="$from..$to"
+
+subjects=$(git log --no-merges --format='%s' "$range")
+
+section() {
+  title=$1
+  pattern=$2
+  lines=$(printf '%s\n' "$subjects" | grep -E "$pattern" || true)
+  [ -z "$lines" ] && return 0
+  printf '### %s\n\n' "$title"
+  printf '%s\n' "$lines" | sed -E 's/^[a-z]+(\([^)]*\))?!?: /- /'
+  printf '\n'
+}
+
+section "Breaking changes" '^[a-z]+(\([^)]*\))?!: '
+section "Features" '^feat(\([^)]*\))?: '
+section "Fixes" '^fix(\([^)]*\))?: '
+section "Speed" '^perf(\([^)]*\))?: '
+section "Other" '^(refactor|docs|build|ci|test|chore)(\([^)]*\))?: '

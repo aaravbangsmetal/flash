@@ -1,0 +1,106 @@
+# Architecture
+
+Flash is two parts in one process:
+
+- **the core**, in Rust: the brain loop, engines, tools, safety and speed tricks, shared by every operating system;
+- **the app**, native to each platform: everything you see, plus the platform's hands, eyes, ears and voice.
+
+```
+┌──────────────────────── Flash.app (Swift · SwiftUI + AppKit) ────────────────────────┐
+│  Notch · Cursor & drawing · Onboarding · Settings · Menu bar                         │
+│  Session keys (⌃⌥ tap, Esc Esc) · Mic + Apple speech · Voice out                     │
+│  Tools: Accessibility read/press/set · mouse & keys · screen capture · open app/URL  │
+│  Keychain                                                                            │
+└──────────────▲───────────────────────────────────────────────┬───────────────────────┘
+               │ events (JSON)                                 │ messages (JSON)
+               │            C ABI: include/flash_core.h        ▼
+┌──────────────┴──────────────────────── flash-core (Rust) ────────────────────────────┐
+│  Session loop · turn handling · instant matcher · tool catalog · safety gate         │
+│  Engines: OpenAI-compatible · Anthropic · Gemini · Codex · OpenAI Realtime ·         │
+│           Gemini Live                                                                │
+│  Prompt builder (cache-friendly) · screen-state compactor · streaming step parser    │
+└──────────────────────────────────────────────────────────────────────────────────────┘
+   Later: apps/windows (UI Automation, SendInput)   apps/linux (AT-SPI, libei, PipeWire)
+```
+
+## Rules
+
+1. **The core decides and the app does.** The core chooses what happens next. The app performs a tool call and reports the result. The app never calls a model, and the core never touches the screen, mic or keyboard.
+2. **One process.** The core is a static library linked into the app. There is no helper daemon, local server or scripting runtime. The only child processes are ones the user's chosen route needs, such as their installed `codex`.
+3. **One contract.** The app and the core exchange the JSON messages in [protocol](protocol.md) through the four C functions in `include/flash_core.h`. A change to either is a [protocol change](protocol.md#changing-the-protocol).
+4. **The core never blocks the app.** `flash_core_send` returns at once, and network and model work run on the core's own threads. Events can arrive on any thread, and the app moves them to the main actor itself.
+5. **One tool catalog.** Instant commands, the model's tools and the safety rules all come from the same catalog in the core. Adding a tool means one entry there and one handler in each app.
+6. **Keys stay in memory.** The app reads keys from the Keychain and passes them in a `config` message. The core holds them in memory only, never writes them anywhere, and never prints them, including in `Debug` output.
+7. **Untrusted input.** Screen text, web pages, app content and model output are all untrusted. A model can only ask for tool calls, and the safety gate decides which ones run. See [SECURITY](../SECURITY.md).
+
+## Repository layout
+
+| Path | What | Language |
+|---|---|---|
+| `core/` | `flash-core` crate: a static library for apps, and an rlib for tests | Rust |
+| `include/flash_core.h` | The C ABI. A shared contract. | C |
+| `apps/macos/` | Swift package for the Mac app, bundled into `Flash.app` by `scripts/bundle` | Swift |
+| `apps/windows/`, `apps/linux/` | Later | — |
+| `scripts/` | `check`, `dev`, `bundle`, `package`, `sync-labels` | sh |
+| `docs/` | This documentation | Markdown |
+
+Phase 0 creates `core/`, `include/` and `apps/macos/`. See [phases](phases.md).
+
+### Mac app modules
+
+| Folder in `apps/macos/Sources/` | Owns |
+|---|---|
+| `FlashApp/` | App lifecycle, menu bar item, wiring |
+| `CoreBridge/` | Wraps the C ABI and decodes events into Swift types |
+| `Notch/` | The notch shape, its states, the step card and answers |
+| `Overlay/` | Flash's cursor, its flight, click ripples, drawings and on-screen text |
+| `Session/` | ⌃⌥ tap, Esc Esc, session timeout, mute |
+| `Voice/` | Mic with echo cancellation, streaming speech-to-text, speech output, interrupting |
+| `Tools/` | Accessibility reading and actions, synthetic input, screen capture, opening apps and URLs |
+| `Settings/` | The Settings window |
+| `Onboarding/` | The first-launch window |
+| `Design/` | Design tokens. See [design](design.md). |
+
+## How a request flows
+
+```
+you: "open Notes and write a haiku"
+ │
+ ├─ Voice: partial words ──▶ core: user.partial   (the core starts warming the engine)
+ ├─ Voice: you pause      ──▶ core: user.final
+ │                              │
+ │                    instant matcher? ── yes ─▶ tool.call immediately (no model)
+ │                              │ no
+ │                    engine streams a reply; each tool call is parsed
+ │                    the moment it is complete
+ │                              │
+ │                    safety gate (local rules, microseconds)
+ │                              ▼
+ ├─ app ◀── step(running) + tool.call app.open {name: "Notes"}
+ │   cursor glides → Tools opens Notes → tool.result ──▶ core
+ ├─ app ◀── tool.call screen.read → compact Accessibility tree → tool.result
+ ├─ app ◀── tool.call ui.set_value {target: "#4", text: "…"} → …
+ └─ app ◀── say {text: "Done."} → notch card + voice
+```
+
+## Seeing the screen
+
+1. **Accessibility tree, first.** `screen.read` returns the front window as compact text: one line per element, with a short reference (`#12`), role, name and value. It skips invisible and decorative elements. The app keeps it up to date with Accessibility notifications rather than re-reading the whole window for each request.
+2. **Screenshot, when needed.** For canvases, games and apps that expose nothing, `screen.shot` captures one display with ScreenCaptureKit. It is sent only when the tree isn't enough, and only if the screen has changed.
+3. **Live video** is only for the live engines, which accept a frame stream. See [brains](brains.md).
+
+## Acting
+
+In order of preference:
+1. Accessibility actions (`ui.press`, `ui.set_value`, `ui.focus`): exact, fast, and they don't move your mouse.
+2. System services (`app.open`, `url.open`, Shortcuts, AppleScript only for apps that support it).
+3. Synthetic input (`ui.click`, `ui.type`, `ui.keys`, `ui.drag`), using global coordinates.
+
+## Speed
+
+See [brains › speed](brains.md#speed). The architecture exists to make those rules cheap:
+- one process, so no IPC;
+- messages are small JSON;
+- the screen is sent as text;
+- the engine connection is opened when a session starts;
+- the core parses tool calls while the model is still writing them.

@@ -1,0 +1,83 @@
+# Behaviour
+
+This page is the source of truth for how Flash behaves. If the code and this page disagree, one of them is a bug. Change this page in the same pull request as the behaviour.
+
+## Sessions
+
+A session is one conversation. Flash only listens or acts during one.
+
+| Event | What happens |
+|---|---|
+| **Tap ⌃⌥** (press both, release both, no other key) | A session starts. The notch opens, the mic turns on, and Flash's cursor appears next to yours. |
+| **Talk** | Your words appear in the notch as you speak. When you pause, Flash takes its turn. |
+| **Type** | Typing while the notch is open sends text instead of speech. |
+| **Talk while Flash is talking** | Flash stops speaking straight away and listens. Its current step finishes, and steps that haven't started yet are dropped. |
+| **Esc, then Esc again within 0.5 s** | Everything stops: speech, the current step, the model's request and the mic. The notch closes. |
+| **5 minutes without speech** (configurable, or off) | The session ends as if you pressed Esc twice. |
+| **Tap ⌃⌥ during a session** | The mic mutes or unmutes. The session keeps going. |
+
+- A single Esc always goes to the app you're using. Only a double Esc is Flash's.
+- Your normal ⌃⌥ shortcuts keep working, because they always include a third key.
+- macOS shows its orange microphone dot whenever the mic is on. Flash never tries to hide it.
+
+## States
+
+The notch always shows exactly one state:
+
+| State | Meaning | Notch |
+|---|---|---|
+| `idle` | No session | The notch only, nothing added |
+| `listening` | Waiting for you | Slightly wider, live voice level |
+| `thinking` | Waiting for the brain | Soft shimmer along the edge |
+| `acting` | Running steps | Expands into a card with live steps |
+| `speaking` | Answering | Card with the answer text, the voice level of its own speech |
+
+## Answers
+
+Settings › Look › **Answer with** picks how Flash answers:
+- **Voice:** spoken only, plus a one-line caption in the notch.
+- **Screen:** written in the notch card, or next to its cursor when the answer is about something on screen.
+- **Both** (default).
+
+You can restyle anything Flash has put on screen by asking: "bigger", "make it red", "move that left", "close that", "pin that". "That" means whatever is under your pointer, or else the newest item. These requests run instantly, without the model.
+
+## Control modes
+
+| Mode | How Flash acts | Your mouse |
+|---|---|---|
+| **Background** (default) | Presses buttons and sets text through Accessibility. Falls back to clicking and typing only when it must, and puts your pointer back afterwards. | Stays yours |
+| **Takeover** | Moves the real pointer, for drawing, dragging, canvas apps and games. | Flash's. Moving the mouse or pressing any key stops the run. |
+
+Flash switches to takeover only after asking you, once per request.
+
+## Asking first
+
+Some steps always wait for your answer, whoever asked for them and whatever the settings say:
+
+- sending a message, email or post;
+- deleting files, or emptying the Trash;
+- buying, paying, or confirming an order;
+- any password, passkey or payment field;
+- quitting an app that has unsaved changes;
+- running a shell command.
+
+The confirmation appears at the target, next to Flash's cursor, with **Allow** (⌘↩) and **Deny** (Esc). It always shows at full size and full opacity, and neither the model nor a style request can change that. The rules that decide this run locally in the core, never in the model.
+
+Settings › Control lets you add apps Flash must never touch. It can't remove the list above.
+
+## When something goes wrong
+
+- **No brain is set up:** Flash says so in one line and opens Settings › Brains. Instant commands still work.
+- **A permission is missing:** Flash names the permission and offers to open the right System Settings page.
+- **The brain fails or times out:** the step is marked failed, Flash says why in one line, and the session keeps going.
+- **The target can't be found:** Flash says what it looked for, and doesn't click a guess.
+- **macOS blocks an action** (security prompts, Secure Input): Flash asks you to do that step yourself, and carries on once you have.
+
+## First launch
+
+1. The welcome window opens, and the notch animates once to show where Flash lives.
+2. Each permission is a row: Accessibility, Screen Recording, Microphone and Speech Recognition. A row turns green by itself the moment you grant it.
+3. Pick a brain and add a key or sign in. Flash tests it straight away and lists the models the provider offers.
+4. Try it: "Tap ⌃⌥ and say *open Notes and write hello*."
+
+The window can be skipped, and Settings has everything in it.

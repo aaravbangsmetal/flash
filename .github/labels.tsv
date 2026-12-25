@@ -1,0 +1,32 @@
+# name<TAB>colour<TAB>description. Apply with scripts/sync-labels.
+bug	d73a4a	Something doesn't work
+feature	a2eeef	New behaviour
+task	0e8a16	A planned task from docs/phases.md
+docs	0075ca	Documentation
+perf	fbca04	Speed or memory
+security	b60205	Security or privacy
+question	d876e3	Needs an answer, not code
+good first issue	7057ff	Small and well defined; good for newcomers
+help wanted	008672	Open for anyone to take
+needs triage	ededed	Not looked at by a maintainer yet
+blocked	000000	Waiting on something else
+duplicate	cfd3d7	Already reported
+wontfix	ffffff	Won't be worked on
+phase 0	c5def5	Foundation
+phase 1	c5def5	First working version
+phase 2	c5def5	Real time and every route
+phase 3	c5def5	Windows and Linux
+phase 4	c5def5	1.0
+area: core	1d76db	Rust core: sessions, engines, safety
+area: protocol	1d76db	The core/app contract
+area: notch	5319e7	The notch UI
+area: cursor	5319e7	Flash's cursor, drawing, on-screen text
+area: voice	5319e7	Mic, speech to text, speech out, sessions
+area: tools	5319e7	Seeing and acting on the screen
+area: settings	5319e7	Settings and onboarding
+area: brains	1d76db	Model routes and providers
+area: windows	bfd4f2	Windows app
+area: linux	bfd4f2	Linux app
+area: release	bfdadc	Packaging, signing, releases
+area: ci	bfdadc	CI and repository tooling
+dependencies	0366d6	Dependency updates

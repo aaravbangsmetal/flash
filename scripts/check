@@ -1,0 +1,54 @@
+#!/bin/sh
+# Everything CI runs. Each part runs once its code exists, so this works from
+# the docs-only start through every phase.
+#   scripts/check              everything
+#   scripts/check --core-only  docs + Rust core (the Linux CI job)
+set -eu
+cd "$(dirname "$0")/.."
+
+mode=${1:-all}
+
+step() { printf '\n== %s\n' "$1"; }
+
+step "docs: relative links"
+broken=0
+for file in $(git ls-files '*.md'); do
+  dir=$(dirname "$file")
+  # Markdown links that point inside the repo: ](path) or ](path#anchor).
+  for target in $(grep -o '](\([^)#: ]*\)[^) ]*)' "$file" | sed 's/^](\([^)#]*\).*/\1/'); do
+    case $target in ""|*://*|mailto:*) continue ;; esac
+    if [ ! -e "$dir/$target" ]; then
+      echo "broken link in $file: $target"
+      broken=1
+    fi
+  done
+done
+[ "$broken" = 0 ] || exit 1
+
+if [ -f Cargo.toml ]; then
+  step "core: format"
+  cargo fmt --all --check
+  step "core: lint"
+  cargo clippy --workspace --all-targets -- -D warnings
+  step "core: test"
+  cargo test --workspace
+else
+  step "core: not created yet (P0.1), skipped"
+fi
+
+if [ "$mode" = "--core-only" ]; then
+  exit 0
+fi
+
+if [ -f apps/macos/Package.swift ]; then
+  step "macos: build"
+  swift build --package-path apps/macos
+  if [ -d apps/macos/Tests ]; then
+    step "macos: test"
+    swift test --package-path apps/macos
+  fi
+else
+  step "macos: app not created yet (P0.2), skipped"
+fi
+
+printf '\ncheck: ok\n'

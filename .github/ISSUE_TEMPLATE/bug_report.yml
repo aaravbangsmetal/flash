@@ -1,0 +1,64 @@
+name: Bug report
+description: Something in Flash doesn't work as described.
+labels: [bug, needs triage]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Search existing issues first. Remove keys, personal data and private screen content from everything you paste. Report vulnerabilities through [SECURITY.md](https://github.com/aaravbangsmetal/flash/blob/main/SECURITY.md) instead.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What did you ask or do, and what did Flash do?
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Tap ⌃⌥
+        2. Say "…"
+        3. …
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Flash version or commit
+    validations:
+      required: true
+  - type: input
+    id: macos
+    attributes:
+      label: macOS version and Mac model
+      placeholder: macOS 26.2, MacBook Air M3
+    validations:
+      required: true
+  - type: dropdown
+    id: brain
+    attributes:
+      label: Brain
+      options:
+        - OpenAI Realtime
+        - Gemini Live
+        - ChatGPT plan (Codex)
+        - OpenAI API
+        - Anthropic API
+        - Gemini API
+        - OpenRouter or another OpenAI-compatible provider
+        - Local model
+        - Cloud (Bedrock, Vertex, Azure)
+        - Not related to the brain
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or recording
+      description: Optional. Flash's logs never contain screen content, speech or keys, but check before pasting.

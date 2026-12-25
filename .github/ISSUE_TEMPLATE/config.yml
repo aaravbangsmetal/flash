@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Questions and rough ideas
+    url: https://github.com/aaravbangsmetal/flash/discussions
+    about: Ask how something works or float an idea before it's ready to build.
+  - name: Security reports
+    url: https://github.com/aaravbangsmetal/flash/security/advisories/new
+    about: Report vulnerabilities privately. Never in a public issue.

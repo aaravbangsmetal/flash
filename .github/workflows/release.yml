@@ -1,0 +1,112 @@
+name: release
+
+# Push a tag like v0.1.0 to build a draft GitHub release. See docs/release.md.
+on:
+  push:
+    tags: ['v*.*.*']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: macos-26
+    timeout-minutes: 60
+    env:
+      HAS_SIGNING: ${{ secrets.DEVELOPER_ID_P12 != '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Version
+        id: version
+        run: |
+          set -eu
+          tag=${GITHUB_REF_NAME}
+          version=${tag#v}
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          case "$version" in 0.*|*-*) echo "prerelease=true" >> "$GITHUB_OUTPUT" ;; *) echo "prerelease=false" >> "$GITHUB_OUTPUT" ;; esac
+          previous=$(git describe --tags --abbrev=0 "$tag^" 2>/dev/null || true)
+          echo "previous=$previous" >> "$GITHUB_OUTPUT"
+
+      - name: Check
+        run: scripts/check
+
+      - name: Import signing certificate
+        if: env.HAS_SIGNING == 'true'
+        env:
+          P12: ${{ secrets.DEVELOPER_ID_P12 }}
+          P12_PASSWORD: ${{ secrets.DEVELOPER_ID_P12_PASSWORD }}
+        run: |
+          set -eu
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          password=$(uuidgen)
+          echo "$P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$RUNNER_TEMP/cert.p12" -P "$P12_PASSWORD" -A -t cert -f pkcs12 -k "$keychain"
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          rm "$RUNNER_TEMP/cert.p12"
+          identity=$(security find-identity -v -p codesigning "$keychain" | awk -F'"' '/Developer ID Application/ {print $2; exit}')
+          echo "FLASH_SIGN_IDENTITY=$identity" >> "$GITHUB_ENV"
+
+      # scripts/package (added in P0.2) builds a universal Flash.app into
+      # dist/, signed with $FLASH_SIGN_IDENTITY or ad-hoc when it is unset.
+      - name: Build Flash.app
+        run: scripts/package "${{ steps.version.outputs.version }}" "${{ github.run_number }}"
+
+      - name: Notarize
+        if: env.HAS_SIGNING == 'true'
+        env:
+          NOTARY_APPLE_ID: ${{ secrets.NOTARY_APPLE_ID }}
+          NOTARY_TEAM_ID: ${{ secrets.NOTARY_TEAM_ID }}
+          NOTARY_PASSWORD: ${{ secrets.NOTARY_PASSWORD }}
+        run: |
+          set -eu
+          ditto -c -k --keepParent dist/Flash.app "$RUNNER_TEMP/notarize.zip"
+          xcrun notarytool submit "$RUNNER_TEMP/notarize.zip" \
+            --apple-id "$NOTARY_APPLE_ID" --team-id "$NOTARY_TEAM_ID" --password "$NOTARY_PASSWORD" --wait
+          xcrun stapler staple dist/Flash.app
+
+      - name: Zip and checksum
+        id: artifact
+        run: |
+          set -eu
+          name="Flash-${{ steps.version.outputs.version }}.zip"
+          ditto -c -k --keepParent dist/Flash.app "dist/$name"
+          (cd dist && shasum -a 256 "$name" > "$name.sha256")
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+
+      - name: Release notes
+        run: |
+          set -eu
+          {
+            if [ "$HAS_SIGNING" != "true" ]; then
+              echo "> [!NOTE]"
+              echo "> This build is not signed or notarised. The first time, right-click Flash.app and choose Open."
+              echo
+            fi
+            scripts/release-notes "${{ steps.version.outputs.previous }}" "${{ steps.version.outputs.tag }}"
+          } > "$RUNNER_TEMP/notes.md"
+
+      - name: Draft the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          prerelease=""
+          [ "${{ steps.version.outputs.prerelease }}" = "true" ] && prerelease="--prerelease"
+          gh release create "${{ steps.version.outputs.tag }}" \
+            --draft $prerelease \
+            --title "Flash ${{ steps.version.outputs.version }}" \
+            --notes-file "$RUNNER_TEMP/notes.md" \
+            "dist/${{ steps.artifact.outputs.name }}" \
+            "dist/${{ steps.artifact.outputs.name }}.sha256"
