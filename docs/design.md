@@ -80,6 +80,14 @@ Phase 0 creates `Design/Tokens.swift` with the tokens below. Add new tokens here
 | `cursor.size`, `cursor.labelGap` | Flash's cursor |
 | `cursor.flightMin`, `cursor.flightMax` | Flight duration range |
 | `marks.stroke`, `marks.lifetime` | Drawings |
+| `cursor.flightDistance`, `cursor.flightBow`, `cursor.flightBowMax` | Flight time scaling and gentle curve |
+| `cursor.fadeDuration` | Cross-fade used instead of flight under Reduce Motion |
+| `cursor.outline`, `cursor.smallScale` … `cursor.largeScale` | Cursor outline and the Look › cursor size setting |
+| `cursor.rippleSize`, `cursor.rippleStroke`, `cursor.rippleDuration` | Click ripple |
+| `marks.sizeSmallScale` … `marks.sizeExtraLargeScale`, `marks.defaultSpan` | Mark style sizes and single-point span |
+| `marks.cornerRadius`, `marks.arrowHeadLength`, `marks.arrowHeadAngle` | Boxes, highlights and arrowheads |
+| `marks.highlightOpacity`, `marks.fadeDuration`, `marks.textWidth` | Highlight fill, mark fade and on-screen text width |
+| `marks.increasedContrastScale` | Heavier strokes under Increase Contrast |
 | `spacing.xs` … `spacing.xl` | Layout |
 
 ## Evidence for UI changes

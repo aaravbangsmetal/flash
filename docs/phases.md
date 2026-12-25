@@ -47,7 +47,7 @@ After this phase, Flash works end to end on a Mac: you tap ⌃⌥, ask, and it d
     - Macs without a notch, and external displays, get the pill.
     - The step card streams `step` and `say` events.
     - Light and dark captures and a recording are attached to the PR.
-- [ ] **P1.2 Cursor and drawing**
+- [x] **P1.2 Cursor and drawing**
   - **Owns:** `apps/macos/Sources/Overlay/`
   - **Done when:**
     - There is one click-through overlay per display.
