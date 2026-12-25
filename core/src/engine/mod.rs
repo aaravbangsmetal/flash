@@ -104,11 +104,13 @@ pub trait Engine: Send {
 /// Builds the engine for a brain config. The caller then calls
 /// [`Engine::start`] with the config and the tool list.
 ///
-/// `FLASH_CORE_SCRIPTED=open_notes_and_write_hello` selects the deterministic
-/// [`Scripted`] engine so the app's end-to-end checks can drive the real C ABI
-/// without a network or a key.
+/// In debug builds, `FLASH_CORE_SCRIPTED=open_notes_and_write_hello` selects
+/// the deterministic [`Scripted`] engine so the app's end-to-end checks can
+/// drive the real C ABI without a network or a key.
 pub fn build(_config: &BrainConfig, _tools: &[ToolSpec]) -> Result<Box<dyn Engine>, EngineError> {
-    if std::env::var("FLASH_CORE_SCRIPTED").is_ok_and(|value| value == "open_notes_and_write_hello")
+    if cfg!(debug_assertions)
+        && std::env::var("FLASH_CORE_SCRIPTED")
+            .is_ok_and(|value| value == "open_notes_and_write_hello")
     {
         return Ok(Box::new(Scripted::open_notes_and_write_hello()));
     }
