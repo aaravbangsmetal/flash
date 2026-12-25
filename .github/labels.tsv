@@ -30,3 +30,4 @@ area: linux	bfd4f2	Linux app
 area: release	bfdadc	Packaging, signing, releases
 area: ci	bfdadc	CI and repository tooling
 dependencies	0366d6	Dependency updates
+accessibility	f143ab	VoiceOver, keyboard, motion and contrast
