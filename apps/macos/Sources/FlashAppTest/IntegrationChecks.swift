@@ -22,6 +22,161 @@ enum IntegrationChecks {
             try await checkScreenshotAcrossSessions()
         }
         registry.add("integration.element-point") { try await checkElementPoint() }
+        registry.add("integration.runbook") { try await checkRunbook() }
+    }
+
+    // MARK: The P1.7 runbook, end to end
+
+    /// One session through the real `CoreClient` and the core's `runbook`
+    /// script: "open TextEdit" (instant), "write hello", "point at the New
+    /// Note button" and "open Notes and write hello". The app's real tool
+    /// registry runs `screen.read` on a fixture tree, `ui.type` into a
+    /// recording input poster and `cursor.point` into the real overlay
+    /// presenter; only `app.open` and `ui.set_value` are fakes, so nothing
+    /// launches, posts input or calls Accessibility.
+    private static func checkRunbook() async throws {
+        setenv("FLASH_CORE_SCRIPTED", "runbook", 1)
+        defer { unsetenv("FLASH_CORE_SCRIPTED") }
+
+        let tree = AXNode(
+            id: 0,
+            role: "AXWindow",
+            title: "Notes",
+            frame: AXRect(x: 0, y: 0, width: 800, height: 600),
+            children: [
+                AXNode(id: 1, role: "AXButton", title: "New Note", frame: AXRect(x: 40, y: 100, width: 80, height: 30)),
+                AXNode(id: 2, role: "AXSearchField", title: "Search", frame: AXRect(x: 200, y: 100, width: 200, height: 30)),
+                AXNode(id: 3, role: "AXTextArea", title: "Note body", frame: AXRect(x: 200, y: 160, width: 500, height: 400)),
+            ]
+        )
+        let store = ElementStore()
+        let model = OverlayModel()
+        let screen = OverlayScreen(displayID: 1, frame: CGRect(x: 0, y: 0, width: 1440, height: 900), scale: 2)
+        let presenter = OverlayPresenter(
+            model: model,
+            screensProvider: { [screen] },
+            primaryHeightProvider: { 900 },
+            reduceMotion: { true },
+            pointerProvider: { nil },
+            windowFactory: nil,
+            resolveElement: { reference in store.center(for: reference) }
+        )
+        let poster = RecordingPoster()
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("flash-runbook-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let trace = Trace()
+        let registry = ToolRegistry()
+        FlashTools.registerAll(
+            in: registry,
+            overlay: presenter,
+            permissions: AlwaysAllowed(),
+            reader: FixtureReader(treeRead: AXTreeRead(tree: tree, elements: [:])),
+            screenshotStore: ScreenshotStore(directory: directory),
+            capturer: FixtureCapturer(),
+            input: poster,
+            sleeper: ToolSleeper { _ in },
+            secureInput: { false },
+            elementStore: store
+        )
+        let appOpen = FakeTool(name: "app.open", result: ToolResult(ok: true), trace: trace)
+        let setValue = FakeTool(name: "ui.set_value", result: ToolResult(ok: true), trace: trace)
+        registry.register(appOpen)
+        registry.register(setValue)
+        // A fixed pid keeps the read off whatever app the runner has in front.
+        registry.register(
+            ScreenReadTool(
+                permissions: AlwaysAllowed(),
+                store: store,
+                reader: FixtureReader(treeRead: AXTreeRead(tree: tree, elements: [:])),
+                appPID: { _ in 1 },
+                sleeper: ToolSleeper { _ in }
+            )
+        )
+
+        let recorder = CoreRecorder(trace: trace, registry: registry)
+        let core = recorder.makeClient()
+        try expect(core.hello(tools: registry.names), "hello rejected")
+        try expect(
+            core.config(
+                brain: BrainConfigMessage(kind: .openaiCompatible, model: "scripted"),
+                settings: [:]
+            ),
+            "config rejected"
+        )
+        try expect(core.sessionStart(), "session.start rejected")
+        try await waitUntil("listening") { recorder.events.contains(.state(.listening)) }
+
+        func turn(_ words: String) async throws -> [String] {
+            let start = recorder.events.count
+            try expect(core.userFinal(words), "user.final rejected for \(words)")
+            try await waitUntil("the end of \(words)") {
+                recorder.events[start...].contains(.state(.listening))
+            }
+            return recorder.events[start...].compactMap(stepSummary)
+        }
+
+        // Task 1: an instant request, no model.
+        let open = try await turn("open TextEdit")
+        try expect(
+            open == ["state:acting", "step:running", "tool.call:app.open", "step:done", "state:listening"],
+            "open TextEdit: \(open)"
+        )
+        try expect(appOpen.argsSeen == ["name": .string("TextEdit")], "app.open args \(appOpen.argsSeen ?? [:])")
+
+        // Task 2: write at the caret through the real ui.type handler.
+        let write = try await turn("write hello")
+        try expect(
+            write == [
+                "state:thinking", "state:acting", "step:running", "tool.call:ui.type", "step:done",
+                "state:speaking", "say:Done.:false", "say::true", "state:listening",
+            ],
+            "write hello: \(write)"
+        )
+        try expect(poster.typedText == "hello", "typed \(poster.typedText)")
+        try expect(poster.warps.isEmpty, "typing moved the pointer")
+
+        // Task 3: read the screen, then point at the button without acting.
+        let point = try await turn("point at the New Note button")
+        try expect(
+            point == [
+                "state:thinking", "state:acting",
+                "step:running", "tool.call:screen.read", "step:done",
+                "step:running", "tool.call:cursor.point", "step:done",
+                "state:speaking", "say:It's here.:false", "say::true", "state:listening",
+            ],
+            "point: \(point)"
+        )
+        try expect(model.contents.cursor.isVisible, "cursor hidden")
+        try expect(model.contents.cursor.position == CGPoint(x: 80, y: 115), "cursor at \(String(describing: model.contents.cursor.position))")
+        try expect(model.contents.cursor.label == "New Note", "cursor label \(String(describing: model.contents.cursor.label))")
+        try expect(poster.clicks == 0, "pointing clicked")
+
+        // The headline request: open, read, set the body, answer.
+        let notes = try await turn("open Notes and write hello")
+        try expect(
+            notes == [
+                "state:thinking", "state:acting",
+                "step:running", "tool.call:app.open", "step:done",
+                "step:running", "tool.call:screen.read", "step:done",
+                "step:running", "tool.call:ui.set_value", "step:done",
+                "state:speaking", "say:Done.:false", "say::true", "state:listening",
+            ],
+            "open Notes and write hello: \(notes)"
+        )
+        try expect(appOpen.argsSeen == ["name": .string("Notes")], "app.open args \(appOpen.argsSeen ?? [:])")
+        try expect(
+            setValue.argsSeen == ["target": .string("#4"), "text": .string("hello")],
+            "ui.set_value args \(setValue.argsSeen ?? [:])"
+        )
+        try expect(store.center(for: "#4") == CGPoint(x: 450, y: 360), "#4 is not the note body")
+
+        try expect(!recorder.events.contains { if case .error = $0 { true } else { false } }, "unexpected error")
+        try expect(!recorder.events.contains { if case .confirm = $0 { true } else { false } }, "unexpected confirm")
+
+        try expect(core.sessionStop(.escape), "session.stop rejected")
+        try await waitUntil("idle") { recorder.events.last == .state(.idle) }
     }
 
     // MARK: Event decoding
@@ -618,6 +773,47 @@ private final class AlwaysAllowed: ToolPermissions {
 private struct FixtureCapturer: ScreenCapturing {
     func capture(displayID: CGDirectDisplayID, region: CGRect?) async throws -> CapturedScreen {
         CapturedScreen(pngData: Data([0x89, 0x50, 0x4E, 0x47]), width: 10, height: 10, scale: 1)
+    }
+}
+
+/// Records synthetic input instead of posting it, and decodes what was typed.
+@MainActor
+private final class RecordingPoster: InputPosting {
+    var pointerLocation: CGPoint { CGPoint(x: 5, y: 5) }
+    private(set) var warps: [CGPoint] = []
+    private(set) var events: [CGEvent] = []
+
+    func warpPointer(to point: CGPoint) {
+        warps.append(point)
+    }
+
+    func post(_ event: CGEvent) {
+        events.append(event)
+    }
+
+    var clicks: Int {
+        events.filter { $0.type == .leftMouseDown || $0.type == .rightMouseDown }.count
+    }
+
+    var typedText: String {
+        events.filter { $0.type == .keyDown }.map { event in
+            var length = 0
+            var units = [UniChar](repeating: 0, count: 32)
+            event.keyboardGetUnicodeString(maxStringLength: 32, actualStringLength: &length, unicodeString: &units)
+            return String(utf16CodeUnits: units, count: length)
+        }.joined()
+    }
+}
+
+/// A core event without its ids, so a check can compare whole turns.
+private func stepSummary(_ event: CoreEvent) -> String? {
+    switch event {
+    case .step(_, _, let status):
+        return "step:\(status.rawValue)"
+    case .toolCall(_, let name, _):
+        return "tool.call:\(name)"
+    default:
+        return coreSummary(event)
     }
 }
 
