@@ -12,6 +12,11 @@ public final class NotchPresenter: NotchPresenting {
     private var displayMetrics: NotchDisplayMetrics?
     private var lastPresentation: NotchPresentation?
     private var shrinkTask: Task<Void, Never>?
+    private var closeTask: Task<Void, Never>?
+    private var confirmPanel: ConfirmPanel?
+    /// The placed frame for the pending question, keyed by its ID so a
+    /// superseded question never reuses another's frame.
+    private var confirmFrame: (id: String, frame: CGRect)?
     nonisolated(unsafe) private var screenObserver: NSObjectProtocol?
 
     public var state: SessionState {
@@ -53,6 +58,10 @@ public final class NotchPresenter: NotchPresenting {
         set { model.onStop = newValue }
     }
 
+    /// Resolves an Accessibility element reference ("#12") to a protocol
+    /// global point, so a confirm aimed at an element can appear beside it.
+    public var resolveElement: (@MainActor (String) -> CGPoint?)?
+
     public init() {
         self.model = NotchModel()
         model.onPresentationChange = { [weak self] in self?.presentationChanged() }
@@ -74,27 +83,93 @@ public final class NotchPresenter: NotchPresenting {
         }
     }
 
+    /// Asks at the target, next to Flash's cursor, when the target is on a
+    /// display; otherwise the notch card asks (docs/behaviour.md › Asking first).
     public func confirm(id: String, text: String, target: ScreenTarget?) async -> Bool {
-        await model.requestConfirm(id: id, text: text, target: target)
+        let request = NotchConfirm(id: id, text: text, target: target)
+        let frame = placeConfirm(request)
+        confirmFrame = frame.map { (id, $0) }
+        return await model.requestConfirm(id: id, text: text, target: target, atTarget: frame != nil)
+    }
+
+    // MARK: Confirm at the target
+
+    private func targetPoint(_ target: ScreenTarget?) -> CGPoint? {
+        switch target {
+        case .point(let point):
+            return point
+        case .element(let reference):
+            return resolveElement?(reference)
+        case nil:
+            return nil
+        }
+    }
+
+    /// Measures the card and finds it a frame beside the target, or nil for
+    /// the notch fallback.
+    private func placeConfirm(_ request: NotchConfirm) -> CGRect? {
+        guard let point = targetPoint(request.target) else { return nil }
+        let panel = confirmPanel ?? ConfirmPanel()
+        confirmPanel = panel
+        panel.prepare(confirm: request) { [weak self] allow in
+            self?.model.resolveConfirm(allow: allow)
+        }
+        let size = panel.cardSize
+        let current = ConfirmPlacement.currentScreens()
+        guard let frame = ConfirmPlacement.frame(
+            target: point,
+            cardSize: size,
+            screens: current.screens
+        ) else {
+            return nil
+        }
+        return ConfirmPlacement.appKitFrame(topLeft: frame, primaryHeight: current.primaryHeight)
+    }
+
+    private func syncConfirmPanel() {
+        guard let pending = model.pendingConfirm,
+              model.confirmAtTarget,
+              let placed = confirmFrame,
+              placed.id == pending.id,
+              let panel = confirmPanel else {
+            confirmPanel?.orderOut(nil)
+            return
+        }
+        panel.setFrame(placed.frame, display: true)
+        // Non-activating, so Esc and ⌘↩ reach the card without activating Flash.
+        panel.makeKeyAndOrderFront(nil)
     }
 
     // MARK: Panel
 
     private func presentationChanged() {
+        syncConfirmPanel()
         let presentation = model.presentation
         if presentation != lastPresentation {
             lastPresentation = presentation
             model.surfaceFrame = nil
         }
         guard case .idle = presentation else {
+            closeTask?.cancel()
+            closeTask = nil
             show(presentation: presentation)
             return
         }
         shrinkTask?.cancel()
         shrinkTask = nil
-        panel?.orderOut(nil)
         hostingView?.interactiveRect = nil
         panel?.ignoresMouseEvents = true
+        if let panel, let base = displayMetrics?.panelFrame, !panel.frame.equalTo(base) {
+            panel.setFrame(base, display: true)
+        }
+        // Keep the panel up while the shape closes back into the notch, then
+        // take it off screen.
+        closeTask?.cancel()
+        closeTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(Tokens.Notch.closeHold))
+            guard !Task.isCancelled, let self, case .idle = self.model.presentation else { return }
+            self.panel?.orderOut(nil)
+        }
     }
 
     private func show(presentation: NotchPresentation) {

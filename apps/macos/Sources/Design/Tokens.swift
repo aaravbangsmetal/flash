@@ -36,12 +36,48 @@ public enum Tokens {
         public static let shimmerHeight: CGFloat = 2
         /// Time for the thinking shimmer to cross the lower edge.
         public static let shimmerDuration: TimeInterval = 1.6
+        /// Concave fillet where an open notch flows into the menu bar edge.
+        /// It starts at 0 when closed so the shape stays inside the hardware.
+        public static let earRadius: CGFloat = 8
+        /// Bottom corners of the closed notch: rounder than the hardware's own
+        /// corners, so the black shape never shows past them.
+        public static let closedCornerRadius: CGFloat = 10
+        /// Bottom corners while listening and thinking, one step softer than
+        /// the 32-pt band so the ears read as part of the hardware.
+        public static let restCornerRadius: CGFloat = 12
+        /// Spring bounce for the open and close morph; a touch of overshoot
+        /// makes the shape feel physical without wobbling.
+        public static let morphBounce: Double = 0.12
+        /// Quick fade for content leaving, so it is gone before the shape closes.
+        public static let contentFadeOut: TimeInterval = 0.10
+        /// Response of the voice level bars to a new measured level.
+        public static let levelResponse: TimeInterval = 0.12
+        /// How long the panel stays up after idle so the close morph can finish.
+        public static let closeHold: TimeInterval = 0.45
+        /// Scale the pill shrinks toward as it fades out at idle.
+        public static let hideScale: CGFloat = 0.9
+    }
+
+    public enum Confirm {
+        /// Width of the confirmation card shown at its target.
+        public static let cardWidth: CGFloat = 300
+        /// Gap between the target point and the card, clearing Flash's
+        /// cursor and its label.
+        public static let targetGap: CGFloat = 36
+        /// Smallest distance the card keeps from a screen edge.
+        public static let screenInset: CGFloat = 12
     }
 
     public enum Cursor {
-        /// Slightly under the system pointer's 24 pt so Flash's cursor reads as
-        /// its own without being hard to follow.
+        /// Fallback pointer height when the system arrow's size is unknown.
+        /// Slightly under the system pointer so Flash's cursor reads as its own.
         public static let size: CGFloat = 18
+        /// Flash's cursor relative to the system arrow's height.
+        public static let systemScale: CGFloat = 0.85
+        /// Soft drop shadow under the pointer so it lifts off any background.
+        public static let shadowRadius: CGFloat = 2.5
+        public static let shadowOffset: CGFloat = 1
+        public static let shadowOpacity: Double = 0.35
         /// Gap to the label capsule: one 8-pt grid step.
         public static let labelGap: CGFloat = 8
         /// Shortest flight: the design's 250 ms floor.
@@ -57,8 +93,11 @@ public enum Tokens {
         public static let flightBowMax: CGFloat = 48
         /// Fade used instead of flight when Reduce Motion is on.
         public static let fadeDuration: TimeInterval = 0.20
-        /// Contrasting outline around the cursor shape.
+        /// Contrasting outline around the cursor shape, drawn inside the
+        /// silhouette so the tip stays exactly on the hotspot.
         public static let outline: CGFloat = 1.5
+        /// Faint fill inside the click ripple ring.
+        public static let rippleFillOpacity: Double = 0.18
         /// Ring diameter at the end of a click ripple.
         public static let rippleSize: CGFloat = 40
         /// Ring line width for a click ripple.
@@ -98,6 +137,9 @@ public enum Tokens {
         public static let increasedContrastScale: CGFloat = 1.5
         /// Maximum width of an on-screen text card.
         public static let textWidth: CGFloat = 280
+        /// Contrasting halo under strokes and text so marks read on any background.
+        public static let haloWidth: CGFloat = 2
+        public static let haloOpacity: Double = 0.7
     }
 
     public enum Spacing {

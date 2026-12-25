@@ -58,7 +58,6 @@ public struct NotchView: View {
     public let onConfirm: (Bool) -> Void
     public let onFrameChange: ((CGRect) -> Void)?
 
-    @Namespace private var shapeNamespace
     @Environment(\.colorScheme) private var inheritedColorScheme
     @Environment(\.colorSchemeContrast) private var systemContrast
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
@@ -113,8 +112,8 @@ public struct NotchView: View {
 
     public var body: some View {
         ZStack(alignment: .top) {
-            if presentation != .idle {
-                surface
+            if let key = surfaceKey {
+                surface(for: key)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -128,88 +127,118 @@ public struct NotchView: View {
         .animation(morphAnimation, value: metrics)
     }
 
-    // MARK: Surfaces
+    // MARK: Surface
 
-    @ViewBuilder
-    private var surface: some View {
+    /// Which content the one shape holds. Idle on a notched display is the
+    /// closed shape, exactly the hardware notch; the pill hides instead.
+    private var surfaceKey: NotchSurfaceKey? {
         switch presentation {
         case .idle:
-            EmptyView()
+            return metrics.hasNotch ? .closed : nil
         case .listening:
-            listeningSurface
+            return .listening
         case .thinking:
-            thinkingSurface
+            return .thinking
         case .acting:
-            cardSurface { actingContent }
+            return .acting
         case .speaking:
-            cardSurface { speakingContent }
-        case .confirm(let confirm):
-            cardSurface { confirmContent(confirm) }
+            return .speaking
+        case .confirm:
+            return .confirm
         }
     }
 
-    private var listeningSurface: some View {
-        let size = metrics.restSize
-        return notchSurface(width: size.width, height: size.height) {
-            listeningContent
-        }
+    private var shapeStyle: NotchShape.Style {
+        metrics.hasNotch ? .notched : .pill
     }
 
-    private var thinkingSurface: some View {
-        let size = metrics.restSize
-        return notchSurface(width: size.width, height: size.height) {
-            thinkingContent
+    /// One shape for every state. Its frame follows whichever content is
+    /// current and its fillet and corner radii are animatable, so opening,
+    /// growing into a card and closing are a single spring morph. Content
+    /// fades in after the shape leads and fades out quickly before it closes.
+    @ViewBuilder
+    private func surface(for key: NotchSurfaceKey) -> some View {
+        let radii = metrics.surfaceRadii(for: presentation)
+        let shape = NotchShape(style: shapeStyle, earRadius: radii.ear, cornerRadius: radii.corner)
+        let body = SurfaceStack(current: key) {
+            stateContent(for: key)
+                .layoutValue(key: NotchSurfaceKeyValue.self, value: key)
+                .id(key)
+                .transition(contentTransition)
         }
-    }
-
-    private func cardSurface<Content: View>(@ViewBuilder content: () -> Content) -> some View {
-        notchSurface(width: metrics.cardWidth, height: nil) {
-            cardBody(content: content)
+        .clipShape(shape)
+        .background(alignment: .top) {
+            surfaceBackground(shape)
         }
-    }
-
-    /// One surface: mixed material or solid notch behind, content in front,
-    /// both moving through the same matched-geometry id.
-    private func notchSurface<Content: View>(
-        width: CGFloat?,
-        height: CGFloat?,
-        @ViewBuilder content: () -> Content
-    ) -> some View {
-        content()
-            .frame(width: width, height: height)
-            .transition(contentTransition)
-            .background(alignment: .top) {
-                surfaceBackground
-                    .modifier(
-                        SurfaceMorph(
-                            enabled: !reduceMotion,
-                            id: "flash.notch.surface",
-                            namespace: shapeNamespace
-                        )
-                    )
-                    .transition(reduceMotion ? contentTransition : .identity)
+        .overlay {
+            if metrics.surface == .pill, contrast == .increased || reduceTransparency {
+                shape.stroke(Color(nsColor: .separatorColor), lineWidth: Tokens.Cursor.outline)
             }
-            .onGeometryChange(for: CGRect.self) { proxy in
-                proxy.frame(in: .named(NotchCoordinateSpace.root))
-            } action: { rect in
-                onFrameChange?(rect)
-            }
+        }
+        .onGeometryChange(for: CGRect.self) { proxy in
+            proxy.frame(in: .named(NotchCoordinateSpace.root))
+        } action: { rect in
+            onFrameChange?(rect)
+        }
+
+        if reduceMotion {
+            // Reduce Motion: states cross-fade in place instead of morphing.
+            body
+                .id(key)
+                .transition(.opacity.animation(.easeInOut(duration: Tokens.Notch.contentFade)))
+        } else {
+            body
+                .transition(
+                    .opacity.combined(with: .scale(scale: Tokens.Notch.hideScale, anchor: .top))
+                )
+        }
     }
 
     @ViewBuilder
-    private var surfaceBackground: some View {
+    private func surfaceBackground(_ shape: NotchShape) -> some View {
         switch metrics.surface {
         case .notch:
-            NotchShape(style: .notched).fill(Color.black)
+            // Pure black so the shape is the hardware notch, not a copy of it.
+            shape.fill(Color.black)
         case .pill:
             if reduceTransparency {
-                NotchShape(style: .pill).fill(Color(nsColor: .windowBackgroundColor))
+                shape.fill(Color(nsColor: .windowBackgroundColor))
             } else if previewMaterial {
-                NotchShape(style: .pill).fill(.regularMaterial)
+                shape.fill(.regularMaterial)
             } else {
-                NotchShape(style: .pill)
+                shape
                     .fill(Color.clear)
-                    .glassEffect(.regular, in: NotchShape(style: .pill))
+                    .glassEffect(.regular, in: shape)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func stateContent(for key: NotchSurfaceKey) -> some View {
+        switch key {
+        case .closed:
+            let size = metrics.closedSize ?? .zero
+            Color.clear
+                .frame(width: size.width, height: size.height)
+                .accessibilityHidden(true)
+        case .listening:
+            listeningContent
+                .frame(width: metrics.restSize.width, height: metrics.restSize.height)
+        case .thinking:
+            thinkingContent
+                .frame(width: metrics.restSize.width, height: metrics.restSize.height)
+        case .acting:
+            cardBody { actingContent }
+                .frame(width: metrics.cardWidth)
+        case .speaking:
+            cardBody { speakingContent }
+                .frame(width: metrics.cardWidth)
+        case .confirm:
+            if case .confirm(let confirm) = presentation {
+                cardBody {
+                    ConfirmContent(confirm: confirm, secondary: secondaryColor, onConfirm: onConfirm)
+                }
+                .frame(width: metrics.cardWidth)
             }
         }
     }
@@ -227,15 +256,18 @@ public struct NotchView: View {
                 VoiceLevelView(level: voiceLevel, reduceMotion: reduceMotion)
                     .frame(width: Tokens.Notch.earWidth)
             }
-            .frame(height: cutout.height)
+            .padding(.horizontal, metrics.contentInset)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Flash is listening")
         } else {
-            HStack(spacing: 0) {
+            HStack(spacing: Tokens.Spacing.s) {
                 glyph
                 Spacer(minLength: Tokens.Spacing.s)
                 VoiceLevelView(level: voiceLevel, reduceMotion: reduceMotion)
             }
             .padding(.horizontal, Tokens.Spacing.m)
-            .frame(height: Tokens.Notch.pillHeight)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Flash is listening")
         }
     }
 
@@ -244,7 +276,7 @@ public struct NotchView: View {
         Group {
             if let cutout = metrics.cutout {
                 HStack(spacing: 0) {
-                    glyph.frame(width: Tokens.Notch.earWidth)
+                    pulsingGlyph.frame(width: Tokens.Notch.earWidth)
                     Color.clear
                         .frame(width: cutout.width)
                         .accessibilityHidden(true)
@@ -252,22 +284,23 @@ public struct NotchView: View {
                         .frame(width: Tokens.Notch.earWidth)
                         .accessibilityHidden(true)
                 }
-                .frame(height: cutout.height)
+                .padding(.horizontal, metrics.contentInset)
             } else {
-                HStack(spacing: 0) {
-                    glyph
+                HStack(spacing: Tokens.Spacing.s) {
+                    pulsingGlyph
                     Spacer(minLength: 0)
                 }
                 .padding(.horizontal, Tokens.Spacing.m)
-                .frame(height: Tokens.Notch.pillHeight)
             }
         }
         .overlay(alignment: .bottom) {
             ShimmerEdge(
-                cornerRadius: Tokens.Notch.cornerRadius,
+                inset: metrics.contentInset + metrics.surfaceRadii(for: .thinking).corner,
                 reduceMotion: reduceMotion
             )
         }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Flash is thinking")
     }
 
     // MARK: Cards
@@ -299,25 +332,31 @@ public struct NotchView: View {
         VStack(alignment: .leading, spacing: Tokens.Spacing.m) {
             header
             stepsList
-            HStack(spacing: Tokens.Spacing.s) {
+            HStack(alignment: .center, spacing: Tokens.Spacing.s) {
                 if !route.isEmpty {
-                    Text(route)
+                    Label(route, systemImage: "cpu")
                         .font(.caption)
                         .foregroundStyle(secondaryColor)
+                        .labelStyle(.titleAndIcon)
                         .lineLimit(1)
                 }
                 Spacer(minLength: 0)
-                Button("Stop") { onStop() }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
+                Button {
+                    onStop()
+                } label: {
+                    Label("Stop", systemImage: "stop.fill")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .help("Stop (Esc Esc)")
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var speakingContent: some View {
-        VStack(alignment: .leading, spacing: Tokens.Spacing.m) {
-            HStack(alignment: .firstTextBaseline, spacing: Tokens.Spacing.s) {
+        VStack(alignment: .leading, spacing: Tokens.Spacing.s) {
+            HStack(alignment: .center, spacing: Tokens.Spacing.s) {
                 glyph
                 if !request.isEmpty {
                     Text(request)
@@ -340,33 +379,10 @@ public struct NotchView: View {
                 Text(answer)
                     .font(.body)
                     .foregroundStyle(.primary)
+                    .lineSpacing(Tokens.Spacing.xs / 2)
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private func confirmContent(_ confirm: NotchConfirm) -> some View {
-        VStack(alignment: .leading, spacing: Tokens.Spacing.m) {
-            HStack(alignment: .firstTextBaseline, spacing: Tokens.Spacing.s) {
-                glyph
-                Text(confirm.text)
-                    .font(.headline)
-                    .foregroundStyle(.primary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            HStack(spacing: Tokens.Spacing.s) {
-                Spacer(minLength: 0)
-                Button("Deny") { onConfirm(false) }
-                    .keyboardShortcut(.escape, modifiers: [])
-                    .buttonStyle(.bordered)
-                    .help("Deny (Esc)")
-                Button("Allow") { onConfirm(true) }
-                    .keyboardShortcut(.return, modifiers: .command)
-                    .buttonStyle(.borderedProminent)
-                    .help("Allow (⌘↩)")
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -378,19 +394,23 @@ public struct NotchView: View {
         Image(systemName: "sparkles")
             .font(.callout)
             .fontWeight(.semibold)
+            .symbolRenderingMode(.hierarchical)
             .foregroundStyle(.primary)
             .accessibilityHidden(true)
+    }
+
+    private var pulsingGlyph: some View {
+        glyph.symbolEffect(.pulse, isActive: !reduceMotion)
     }
 
     private var header: some View {
         HStack(alignment: .firstTextBaseline, spacing: Tokens.Spacing.s) {
             glyph
-            if !request.isEmpty {
-                Text(request)
-                    .font(.headline)
-                    .foregroundStyle(.primary)
-                    .lineLimit(2)
-            }
+            Text(request.isEmpty ? "Working on it" : request)
+                .font(.headline)
+                .foregroundStyle(.primary)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -408,7 +428,7 @@ public struct NotchView: View {
         } else {
             VStack(alignment: .leading, spacing: Tokens.Spacing.s) {
                 ForEach(steps) { step in
-                    StepRow(step: step)
+                    StepRow(step: step, secondary: secondaryColor, reduceMotion: reduceMotion)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -419,20 +439,70 @@ public struct NotchView: View {
         contrast == .increased ? .primary : .secondary
     }
 
+    /// The shape's spring. Reduce Motion swaps it for the content fade.
     private var morphAnimation: Animation {
         reduceMotion
             ? .easeInOut(duration: Tokens.Notch.contentFade)
-            : .smooth(duration: Tokens.Notch.morphDuration)
+            : .smooth(duration: Tokens.Notch.morphDuration, extraBounce: Tokens.Notch.morphBounce)
     }
 
+    /// Content leads out quickly and follows the shape in after a delay.
     private var contentTransition: AnyTransition {
         if reduceMotion {
             return .opacity.animation(.easeInOut(duration: Tokens.Notch.contentFade))
         }
-        return .opacity.animation(
-            .easeOut(duration: Tokens.Notch.contentFade)
-                .delay(Tokens.Notch.contentDelay)
+        return .asymmetric(
+            insertion: .opacity.animation(
+                .easeOut(duration: Tokens.Notch.contentFade)
+                    .delay(Tokens.Notch.contentDelay)
+            ),
+            removal: .opacity.animation(.easeIn(duration: Tokens.Notch.contentFadeOut))
         )
+    }
+}
+
+/// The content each state puts inside the one notch shape.
+enum NotchSurfaceKey: String, Hashable, Sendable {
+    case closed
+    case listening
+    case thinking
+    case acting
+    case speaking
+    case confirm
+}
+
+private struct NotchSurfaceKeyValue: LayoutValueKey {
+    static let defaultValue: NotchSurfaceKey? = nil
+}
+
+/// Sizes to the current state's content only, so content that is fading out
+/// never holds the shape open, and centres every child under the top edge.
+private struct SurfaceStack: Layout {
+    let current: NotchSurfaceKey
+
+    func sizeThatFits(
+        proposal: ProposedViewSize,
+        subviews: Subviews,
+        cache: inout ()
+    ) -> CGSize {
+        let active = subviews.last { $0[NotchSurfaceKeyValue.self] == current } ?? subviews.last
+        return active?.sizeThatFits(.unspecified) ?? .zero
+    }
+
+    func placeSubviews(
+        in bounds: CGRect,
+        proposal: ProposedViewSize,
+        subviews: Subviews,
+        cache: inout ()
+    ) {
+        for subview in subviews {
+            let size = subview.sizeThatFits(.unspecified)
+            subview.place(
+                at: CGPoint(x: bounds.midX, y: bounds.minY),
+                anchor: .top,
+                proposal: ProposedViewSize(size)
+            )
+        }
     }
 }
 
@@ -471,34 +541,22 @@ private struct CappedHeightLayout: Layout {
     }
 }
 
-private struct SurfaceMorph: ViewModifier {
-    let enabled: Bool
-    let id: String
-    let namespace: Namespace.ID
-
-    @ViewBuilder
-    func body(content: Content) -> some View {
-        if enabled {
-            content.matchedGeometryEffect(id: id, in: namespace)
-        } else {
-            content
-        }
-    }
-}
-
 @MainActor
 private struct StepRow: View {
     let step: NotchStep
+    let secondary: Color
+    let reduceMotion: Bool
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: Tokens.Spacing.s) {
             Image(systemName: symbol)
                 .font(.callout)
                 .foregroundStyle(color)
+                .symbolEffect(.pulse, isActive: step.status == .running && !reduceMotion)
                 .accessibilityLabel(statusLabel)
             Text(step.label)
                 .font(.callout)
-                .foregroundStyle(.primary)
+                .foregroundStyle(step.status == .done ? secondary : .primary)
                 .fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -537,25 +595,25 @@ private struct StepRow: View {
     }
 }
 
-/// Four capsule bars. A real level from the voice module replaces the resting
-/// animation once that is wired; Reduce Motion keeps the bars still.
+/// Four capsule bars. With a measured level from Voice they move with the
+/// user's speech, each bar at its own gentle rhythm so speech never looks like
+/// one block; without one they breathe at rest. Reduce Motion keeps them still.
 @MainActor
 private struct VoiceLevelView: View {
     let level: Double?
     let reduceMotion: Bool
 
-    private let weights: [CGFloat] = [0.4, 0.85, 0.65, 0.45]
+    private let weights: [CGFloat] = [0.45, 0.9, 0.7, 0.5]
 
     var body: some View {
         Group {
             if reduceMotion {
-                bars(levels: levels(for: level ?? 0.6))
-            } else if let level {
-                bars(levels: levels(for: level))
+                bars(levels: weights)
             } else {
                 TimelineView(.animation) { timeline in
-                    bars(levels: restingLevels(at: timeline.date))
+                    bars(levels: liveLevels(at: timeline.date))
                 }
+                .animation(.smooth(duration: Tokens.Notch.levelResponse), value: level)
             }
         }
         .accessibilityHidden(true)
@@ -580,17 +638,16 @@ private struct VoiceLevelView: View {
         return max(Tokens.Notch.levelBarWidth, Tokens.Notch.levelBarHeight * clamped)
     }
 
-    private func levels(for value: Double) -> [CGFloat] {
-        let clamped = CGFloat(min(1, max(0, value)))
-        let scale = 0.25 + 0.75 * clamped
-        return weights.map { $0 * scale }
-    }
-
-    private func restingLevels(at date: Date) -> [CGFloat] {
+    /// Each bar's height: its weight, scaled by the measured level (or a soft
+    /// resting level), with a small per-bar wave so the bars feel alive.
+    private func liveLevels(at date: Date) -> [CGFloat] {
         let time = date.timeIntervalSinceReferenceDate
+        let measured = level.map { CGFloat(min(1, max(0, $0))) }
+        let drive = measured.map { 0.3 + 0.7 * $0 } ?? 0.7
+        let depth: CGFloat = measured == nil ? 0.45 : 0.3
         return weights.enumerated().map { index, weight in
             let wave = 0.5 + 0.5 * sin(time * (3.2 + Double(index) * 0.7) + Double(index) * 1.3)
-            return weight * CGFloat(0.35 + 0.65 * wave)
+            return weight * drive * (1 - depth + depth * CGFloat(wave))
         }
     }
 }
@@ -598,7 +655,7 @@ private struct VoiceLevelView: View {
 /// A short highlight that travels along the lower edge while thinking.
 @MainActor
 private struct ShimmerEdge: View {
-    let cornerRadius: CGFloat
+    let inset: CGFloat
     let reduceMotion: Bool
 
     var body: some View {
@@ -607,7 +664,6 @@ private struct ShimmerEdge: View {
             let height = proxy.size.height
             let shimmerWidth = Tokens.Notch.shimmerWidth
             let shimmerHeight = Tokens.Notch.shimmerHeight
-            let inset = cornerRadius
             let travel = max(0, width - inset * 2 - shimmerWidth)
 
             let lineY = height - shimmerHeight / 2 - Tokens.Spacing.xs
@@ -620,12 +676,14 @@ private struct ShimmerEdge: View {
                     .opacity(0.6)
             } else {
                 TimelineView(.animation) { timeline in
+                    let phase = phase(at: timeline.date)
                     capsule(width: shimmerWidth, height: shimmerHeight)
                         .position(
-                            x: inset + travel * phase(at: timeline.date) + shimmerWidth / 2,
+                            x: inset + travel * phase + shimmerWidth / 2,
                             y: lineY
                         )
-                        .opacity(0.85)
+                        // Brightest mid-sweep, softer as it turns at each end.
+                        .opacity(0.45 + 0.5 * Double(sin(phase * .pi)))
                 }
             }
         }
@@ -644,6 +702,7 @@ private struct ShimmerEdge: View {
         let wrapped = date.timeIntervalSinceReferenceDate
             .truncatingRemainder(dividingBy: duration) / duration
         let triangle = wrapped < 0.5 ? wrapped * 2 : (1 - wrapped) * 2
-        return CGFloat(triangle)
+        // Ease each sweep so it glides rather than bouncing off the ends.
+        return CGFloat(triangle * triangle * (3 - 2 * triangle))
     }
 }

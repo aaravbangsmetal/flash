@@ -44,6 +44,9 @@ public final class NotchModel {
     /// 0...1 measured voice level; nil draws a resting wave.
     public var voiceLevel: Double?
     public private(set) var pendingConfirm: NotchConfirm?
+    /// True while the pending question is shown at its target instead of in
+    /// the notch card, which then keeps showing the current state.
+    public private(set) var confirmAtTarget = false
     /// Called when the Stop button is pressed. Wired by the coordinator in P1.7.
     @ObservationIgnored public var onStop: (() -> Void)?
 
@@ -61,7 +64,7 @@ public final class NotchModel {
     public init() {}
 
     public var presentation: NotchPresentation {
-        if let pendingConfirm {
+        if let pendingConfirm, !confirmAtTarget {
             return .confirm(pendingConfirm)
         }
         switch state {
@@ -80,13 +83,21 @@ public final class NotchModel {
 
     /// Shows the question and suspends until the user answers. A second
     /// question while one is pending denies the first, so a continuation never leaks.
-    public func requestConfirm(id: String, text: String, target: ScreenTarget?) async -> Bool {
+    /// `atTarget` keeps the notch on its current state while a card at the
+    /// target asks instead.
+    public func requestConfirm(
+        id: String,
+        text: String,
+        target: ScreenTarget?,
+        atTarget: Bool = false
+    ) async -> Bool {
         if confirmContinuation != nil {
             resolveConfirm(allow: false)
         }
         let request = NotchConfirm(id: id, text: text, target: target)
         return await withCheckedContinuation { continuation in
             confirmContinuation = continuation
+            confirmAtTarget = atTarget
             pendingConfirm = request
             onPresentationChange?()
         }
@@ -96,6 +107,7 @@ public final class NotchModel {
         guard let continuation = confirmContinuation else { return }
         confirmContinuation = nil
         pendingConfirm = nil
+        confirmAtTarget = false
         onPresentationChange?()
         continuation.resume(returning: allow)
     }
