@@ -104,3 +104,16 @@ Format: **context**, **decision**, **consequences**.
 - **Consequences:**
   - It's slower than direct APIs because of Codex's own agent loop.
   - It depends on Codex's interface staying stable.
+
+## D13. Streaming HTTP dependencies for the core
+
+- **Context:** P1.5 adds the streaming `openai_compatible` and `anthropic` clients. They need an async runtime, TLS and a streaming HTTP body, while the core stays a single Rust library with no platform networking code.
+- **Decision:** Add three crates to `flash-core`, with default features off:
+  - `tokio` 1 (`rt`, `time`, `sync`, `macros`, `net`, `io-util`), MIT;
+  - `reqwest` 0.13 (`rustls`, `json`, `stream`, `http2`), MIT OR Apache-2.0;
+  - `futures-util` 0.3 (`std`), MIT OR Apache-2.0.
+  `reqwest`'s `rustls` feature brings the rustls stack: `rustls` (Apache-2.0 OR ISC OR MIT), `aws-lc-rs` (ISC AND (Apache-2.0 OR ISC)), `aws-lc-sys` (ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0)), `rustls-webpki` (ISC), `rustls-platform-verifier` (MIT OR Apache-2.0), `webpki-root-certs` (CDLA-Permissive-2.0) and `ring` (Apache-2.0 AND ISC). The remaining transitive crates are permissively licensed (MIT, Apache-2.0, ISC, BSD-3-Clause, Zlib, Unicode-3.0, Unlicense, CC0-1.0/MIT-0; `r-efi` is MIT OR Apache-2.0 OR LGPL-2.1-or-later). No Swift package is added.
+- **Consequences:**
+  - The same core builds on macOS, Linux and Windows with rustls and no system TLS library.
+  - The keys still live only in memory; requests carry them in headers and `Debug` redacts them.
+  - Compile time and binary size grow with the TLS stack, and the Mac app links it through the static library.
