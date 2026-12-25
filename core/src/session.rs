@@ -47,6 +47,8 @@ pub struct Session {
     pending_confirm: bool,
     say_open: bool,
     turn_finished: bool,
+    /// A model request for this turn is still streaming or waiting on tools.
+    model_running: bool,
     next_id: u64,
     waker: Option<Arc<dyn Fn() + Send + Sync>>,
     screen: Option<String>,
@@ -80,6 +82,7 @@ impl Session {
             pending_confirm: false,
             say_open: false,
             turn_finished: false,
+            model_running: false,
             next_id: 0,
             waker: None,
             screen: None,
@@ -221,9 +224,11 @@ impl Session {
         self.pending_confirm = false;
         self.say_open = false;
         self.turn_finished = false;
+        self.model_running = false;
     }
 
     fn drop_engine(&mut self) {
+        self.model_running = false;
         if let Some(mut engine) = self.engine.take() {
             engine.cancel();
         }
@@ -264,6 +269,7 @@ impl Session {
     }
 
     fn on_request(&mut self, text: &str) -> Vec<Outbound> {
+        let previous_model_running = self.model_running;
         self.reset_turn();
         if let Some(call) = instant::match_request(text) {
             if let Some(engine) = self.engine.as_mut() {
@@ -299,13 +305,21 @@ impl Session {
             events.extend(self.fail_turn(err));
             return events;
         }
+        if previous_model_running && let Some(engine) = self.engine.as_mut() {
+            // The user spoke again before the last answer finished: drop that
+            // turn and its events before sending the new words.
+            engine.cancel();
+        }
         let turn = self.turn(text);
         let sent = match self.engine.as_mut() {
             Some(engine) => engine.send_turn(&turn),
             None => Err(EngineError::new(ErrorCode::BrainFailed, "no engine")),
         };
         match sent {
-            Ok(()) => events.extend(self.drain_engine()),
+            Ok(()) => {
+                self.model_running = true;
+                events.extend(self.drain_engine())
+            }
             Err(err) => events.extend(self.fail_turn(err)),
         }
         events
@@ -377,11 +391,13 @@ impl Session {
                 }
                 EngineEvent::Finished => {
                     self.turn_finished = true;
+                    self.model_running = false;
                     events.extend(self.close_say());
                     events.extend(self.maybe_listen());
                 }
                 EngineEvent::Failed { code, message } => {
                     self.turn_finished = true;
+                    self.model_running = false;
                     self.queue.clear();
                     events.extend(self.close_say());
                     events.push(Outbound::Say {
@@ -622,6 +638,7 @@ impl Session {
         self.drop_engine();
         self.queue.clear();
         self.turn_finished = true;
+        self.model_running = false;
         let mut events = self.close_say();
         events.push(Outbound::Say {
             text: "The model couldn't answer. Check Settings \u{203a} Brains.".into(),

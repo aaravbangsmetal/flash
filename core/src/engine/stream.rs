@@ -10,7 +10,7 @@ use crate::prompt::TurnContext;
 use crate::protocol::{BrainConfig, ErrorCode, ToolCall};
 use futures_util::StreamExt;
 use serde_json::Value;
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, Sender, SyncSender, channel, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -110,7 +110,9 @@ enum Command {
         turn: Turn,
     },
     ToolResult(ToolOutcome),
-    Cancel,
+    Cancel {
+        ack: Option<SyncSender<()>>,
+    },
     Shutdown,
 }
 
@@ -182,8 +184,18 @@ impl EngineWorker {
         let _ = self.cmd_tx.send(Command::ToolResult(outcome));
     }
 
+    /// Stops the request in progress and discards its events. Waits for the
+    /// worker to acknowledge, so no stale event can leak into the next turn.
     pub(crate) fn cancel(&self) {
-        let _ = self.cmd_tx.send(Command::Cancel);
+        let (ack_tx, ack_rx) = sync_channel(0);
+        if self
+            .cmd_tx
+            .send(Command::Cancel { ack: Some(ack_tx) })
+            .is_ok()
+        {
+            let _ = ack_rx.recv_timeout(Duration::from_millis(200));
+        }
+        while self.rx.try_recv().is_ok() {}
     }
 
     pub(crate) fn events(&self) -> &Receiver<EngineEvent> {
@@ -297,7 +309,6 @@ impl Worker {
         match command {
             Command::Start { config, tools } => {
                 self.cancel_all();
-                self.repair_history();
                 self.config = Some(config);
                 self.tools = tools;
             }
@@ -305,9 +316,11 @@ impl Worker {
             Command::WarmReady { generation, turn } => self.warm_ready(generation, turn),
             Command::SendTurn { turn } => self.send_turn(turn),
             Command::ToolResult(outcome) => self.tool_result(outcome),
-            Command::Cancel => {
+            Command::Cancel { ack } => {
                 self.cancel_all();
-                self.repair_history();
+                if let Some(ack) = ack {
+                    let _ = ack.send(());
+                }
             }
             Command::Shutdown => {}
         }
@@ -322,6 +335,9 @@ impl Worker {
         self.warm_generation += 1;
         if let Some(active) = self.active.take() {
             active.task.abort();
+            if matches!(active.kind, StreamKind::Final) {
+                self.rollback_turn();
+            }
         }
     }
 
@@ -423,9 +439,10 @@ impl Worker {
                 return;
             }
             active.task.abort();
-            self.repair_history();
+            if matches!(active.kind, StreamKind::Final) {
+                self.rollback_turn();
+            }
         }
-        self.repair_history();
         self.history.push(HistoryItem::User {
             text: turn.text.clone(),
             context: turn.context.clone(),
@@ -438,7 +455,7 @@ impl Worker {
                     code: err.code,
                     message: err.message,
                 });
-                self.repair_history();
+                self.rollback_turn();
             }
         }
     }
@@ -465,7 +482,7 @@ impl Worker {
                 code: error.code,
                 message: error.message,
             });
-            self.repair_history();
+            self.rollback_turn();
             return None;
         }
         self.advance(active)
@@ -552,7 +569,7 @@ impl Worker {
                 StreamKind::Final => {
                     active.task.abort();
                     self.emit(EngineEvent::Failed { code, message });
-                    self.repair_history();
+                    self.rollback_turn();
                 }
                 StreamKind::Speculative { .. } => {
                     active.parser_done = true;
@@ -578,7 +595,7 @@ impl Worker {
                 code: error.code,
                 message: error.message,
             });
-            self.repair_history();
+            self.rollback_turn();
             return None;
         }
         if !active.assistant_committed {
@@ -632,7 +649,7 @@ impl Worker {
                     code: err.code,
                     message: err.message,
                 });
-                self.repair_history();
+                self.rollback_turn();
                 None
             }
         }
@@ -670,18 +687,16 @@ impl Worker {
         })
     }
 
-    /// Drops an assistant tool-call turn that never got all its results, so a
-    /// later request doesn't send an unanswered tool call to the provider.
-    fn repair_history(&mut self) {
-        while matches!(self.history.last(), Some(HistoryItem::ToolResult { .. })) {
-            self.history.pop();
-        }
-        let trailing_calls = matches!(
-            self.history.last(),
-            Some(HistoryItem::Assistant { tool_calls, .. }) if !tool_calls.is_empty()
-        );
-        if trailing_calls {
-            self.history.pop();
+    /// Drops the turn that was in progress when its stream was cancelled or
+    /// failed, so a later request never sends an unanswered user message,
+    /// tool call or tool result to the provider.
+    fn rollback_turn(&mut self) {
+        if let Some(start) = self
+            .history
+            .iter()
+            .rposition(|item| matches!(item, HistoryItem::User { .. }))
+        {
+            self.history.truncate(start);
         }
     }
 }

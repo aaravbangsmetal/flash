@@ -489,6 +489,73 @@ fn cancelling_drops_the_reply_and_the_next_turn_starts_fresh() {
             EngineEvent::Finished,
         ]
     );
+    let requests = transport.requests();
+    assert_eq!(requests.len(), 2);
+    let messages = requests[1].json_body().expect("json")["messages"]
+        .as_array()
+        .expect("messages")
+        .clone();
+    assert_eq!(messages.len(), 2, "the cancelled turn is not in history");
+    assert_eq!(messages[1]["content"], "second");
+}
+
+#[test]
+fn cancel_after_a_tool_call_rolls_back_the_whole_unfinished_turn() {
+    let transport = FakeTransport::new(vec![
+        Reply::fixture(OPENAI_TOOLS),
+        Reply::fixture(OPENAI_TEXT),
+    ]);
+    let mut engine = OpenAiCompatible::with_options(transport.clone(), quick());
+    engine.start(&openai_config(), &[]).expect("start");
+    engine.send_turn(&Turn::new("first")).expect("send");
+    wait_for_event(&engine, |event| matches!(event, EngineEvent::ToolCall(_)));
+    wait_for_event(&engine, |event| matches!(event, EngineEvent::ToolCall(_)));
+    // The assistant tool-call message is already committed; its results never
+    // arrive because the turn is cancelled.
+    engine.cancel();
+    std::thread::sleep(Duration::from_millis(20));
+    assert!(engine.events().try_recv().is_err());
+
+    engine.send_turn(&Turn::new("second")).expect("send");
+    let events = collect_until_finished(&engine);
+    assert_eq!(events.last(), Some(&EngineEvent::Finished));
+    let requests = transport.requests();
+    assert_eq!(requests.len(), 2);
+    let messages = requests[1].json_body().expect("json")["messages"]
+        .as_array()
+        .expect("messages")
+        .clone();
+    assert_eq!(messages.len(), 2, "cancelled tool calls and user turn drop");
+    assert_eq!(messages[0]["role"], "system");
+    assert_eq!(messages[1]["role"], "user");
+    assert_eq!(messages[1]["content"], "second");
+}
+
+#[test]
+fn cancel_discards_events_that_were_already_produced() {
+    let transport = FakeTransport::new(vec![
+        Reply::fixture(OPENAI_TEXT),
+        Reply::fixture(OPENAI_TEXT),
+    ]);
+    let mut engine = OpenAiCompatible::with_options(transport.clone(), quick());
+    engine.start(&openai_config(), &[]).expect("start");
+    engine.send_turn(&Turn::new("first")).expect("send");
+    wait_for_requests(&transport, 1);
+    std::thread::sleep(Duration::from_millis(40));
+    // The whole reply may be buffered by now; cancelling drops it.
+    engine.cancel();
+    assert!(engine.events().try_recv().is_err());
+
+    engine.send_turn(&Turn::new("second")).expect("send");
+    let events = collect_until_finished(&engine);
+    assert_eq!(
+        events,
+        vec![
+            EngineEvent::TextDelta("Do".into()),
+            EngineEvent::TextDelta("ne.".into()),
+            EngineEvent::Finished,
+        ]
+    );
     assert_eq!(transport.request_count(), 2);
 }
 
@@ -706,6 +773,174 @@ fn session_brain_loop_streams_tools_and_finishes_with_listening() {
         }
     )));
     assert_eq!(transport.request_count(), 2);
+}
+
+#[test]
+fn an_instant_request_cancels_a_running_model_turn_and_starts_the_next_one_fresh() {
+    let transport = FakeTransport::new(vec![Reply::Hang, Reply::fixture(OPENAI_TEXT)]);
+    let factory_transport = transport.clone();
+    let mut session = Session::new(move |_, _| {
+        Ok(Box::new(OpenAiCompatible::with_options(
+            factory_transport.clone(),
+            quick(),
+        )))
+    });
+    session.handle(Inbound::Hello {
+        protocol: PROTOCOL_VERSION,
+        shell: "test".into(),
+        tools: catalog::names()
+            .iter()
+            .map(|name| (*name).to_owned())
+            .collect(),
+    });
+    session.handle(Inbound::SessionStart);
+    session.handle(Inbound::Config {
+        brain: Some(openai_config()),
+        settings: Settings::default(),
+    });
+
+    let first = session.handle(Inbound::UserFinal {
+        text: "what's the weather".into(),
+    });
+    assert!(first.iter().any(|event| matches!(
+        event,
+        Outbound::State {
+            state: SessionState::Thinking
+        }
+    )));
+    wait_for_requests(&transport, 1);
+
+    let instant = session.handle(Inbound::UserFinal {
+        text: "open Notes".into(),
+    });
+    let (call_id, name) = instant
+        .iter()
+        .find_map(|event| match event {
+            Outbound::ToolCall { id, name, .. } => Some((id.clone(), name.clone())),
+            _ => None,
+        })
+        .expect("instant tool call");
+    assert_eq!(name, "app.open");
+    let closed = session.handle(Inbound::ToolResult {
+        id: call_id,
+        ok: true,
+        output: json!(null),
+        error: None,
+    });
+    assert!(closed.iter().any(|event| matches!(
+        event,
+        Outbound::State {
+            state: SessionState::Listening
+        }
+    )));
+    assert!(session.pump().is_empty());
+
+    let mut events = session.handle(Inbound::UserFinal {
+        text: "what now".into(),
+    });
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        events.extend(session.pump());
+        let done = events
+            .iter()
+            .any(|event| matches!(event, Outbound::Say { done: true, .. }));
+        let listening = events.iter().any(|event| {
+            matches!(
+                event,
+                Outbound::State {
+                    state: SessionState::Listening
+                }
+            )
+        });
+        if done && listening {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "second turn did not finish: {events:?}"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let requests = transport.requests();
+    assert_eq!(requests.len(), 2);
+    let messages = requests[1].json_body().expect("json")["messages"]
+        .as_array()
+        .expect("messages")
+        .clone();
+    assert_eq!(messages.len(), 2, "the cancelled turn is not in history");
+    assert_eq!(messages[0]["role"], "system");
+    let content = messages[1]["content"].as_str().expect("content");
+    assert!(content.starts_with("what now"), "{content}");
+    assert!(!content.contains("weather"), "{content}");
+}
+
+#[test]
+fn a_new_user_turn_cancels_the_previous_model_turn_before_sending() {
+    let transport = FakeTransport::new(vec![Reply::Hang, Reply::fixture(OPENAI_TEXT)]);
+    let factory_transport = transport.clone();
+    let mut session = Session::new(move |_, _| {
+        Ok(Box::new(OpenAiCompatible::with_options(
+            factory_transport.clone(),
+            quick(),
+        )))
+    });
+    session.handle(Inbound::Hello {
+        protocol: PROTOCOL_VERSION,
+        shell: "test".into(),
+        tools: catalog::names()
+            .iter()
+            .map(|name| (*name).to_owned())
+            .collect(),
+    });
+    session.handle(Inbound::SessionStart);
+    session.handle(Inbound::Config {
+        brain: Some(openai_config()),
+        settings: Settings::default(),
+    });
+
+    let first = session.handle(Inbound::UserFinal {
+        text: "first words".into(),
+    });
+    assert!(first.iter().any(|event| matches!(
+        event,
+        Outbound::State {
+            state: SessionState::Thinking
+        }
+    )));
+    wait_for_requests(&transport, 1);
+
+    let mut events = session.handle(Inbound::UserFinal {
+        text: "second words".into(),
+    });
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        events.extend(session.pump());
+        let said: String = events
+            .iter()
+            .filter_map(|event| match event {
+                Outbound::Say { text, done: false } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        if said == "Done." {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "new turn did not answer: {events:?}"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let requests = transport.requests();
+    assert_eq!(requests.len(), 2);
+    let messages = requests[1].json_body().expect("json")["messages"]
+        .as_array()
+        .expect("messages")
+        .clone();
+    assert_eq!(messages.len(), 2, "the cancelled turn is not in history");
+    let content = messages[1]["content"].as_str().expect("content");
+    assert!(content.starts_with("second words"), "{content}");
+    assert!(!content.contains("first words"), "{content}");
 }
 
 #[test]
