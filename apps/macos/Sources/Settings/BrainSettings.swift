@@ -20,12 +20,15 @@ public final class BrainSettings: BrainSettingsProviding {
         let kind = SettingsKeys.defaultBrainKind.read(from: defaults)
         let model = SettingsKeys.fastModel.read(from: defaults)
         guard !model.isEmpty else { return nil }
-        let baseURL = SettingsKeys.baseURL.read(from: defaults)
+        // Settings only offers a base URL for OpenAI-compatible brains. The
+        // stored one must never travel with another provider's key.
+        let stored = SettingsKeys.baseURL.read(from: defaults).trimmingCharacters(in: .whitespacesAndNewlines)
+        let baseURL = kind == .openaiCompatible && !stored.isEmpty ? stored : nil
         let key = try? secrets.read(for: kind.rawValue)
         return BrainConfigMessage(
             kind: kind,
             model: model,
-            baseURL: baseURL.isEmpty ? nil : baseURL,
+            baseURL: baseURL,
             apiKey: key.flatMap { $0.isEmpty ? nil : $0 }
         )
     }
