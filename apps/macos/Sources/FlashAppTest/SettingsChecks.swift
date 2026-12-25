@@ -456,6 +456,15 @@ enum SettingsChecks {
                 "missing symbol \(kind.systemImage)"
             )
         }
+        // #41: Accessibility applies live, so only Screen Recording may need
+        // a relaunch.
+        let footer = PermissionsPanel.footerText
+        try expectSetting(footer.contains("Accessibility applies right away"), "footer says Accessibility is live")
+        try expectSetting(footer.contains("Screen Recording may need Flash to restart"), "footer names the relaunch case")
+        try expectSetting(
+            !footer.contains("Accessibility and Screen Recording"),
+            "footer still says Accessibility waits for a relaunch"
+        )
 
         try expectSetting(PermissionState(avStatus: .authorized) == .granted, "AV authorized")
         try expectSetting(PermissionState(avStatus: .denied) == .denied, "AV denied")

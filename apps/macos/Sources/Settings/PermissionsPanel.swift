@@ -5,6 +5,12 @@ import SwiftUI
 /// first-launch permissions step.
 @MainActor
 public struct PermissionsPanel: View {
+    /// The footer copy. Accessibility applies live; only Screen Recording may
+    /// wait for a relaunch (issue #41).
+    public static let footerText = """
+    Flash checks these while this page is open, so a row turns green as soon as you allow it in System Settings. Accessibility applies right away. Screen Recording may need Flash to restart.
+    """
+
     @State private var model: PermissionsModel
 
     public init(service: (any PermissionService)? = nil) {
@@ -30,7 +36,7 @@ public struct PermissionsPanel: View {
             } header: {
                 Text("Permissions")
             } footer: {
-                Text("Flash checks these while this page is open, so a row turns green as soon as you allow it in System Settings. Accessibility and Screen Recording apply the next time Flash starts.")
+                Text(Self.footerText)
             }
         }
         .formStyle(.grouped)

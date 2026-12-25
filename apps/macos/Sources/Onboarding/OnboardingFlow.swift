@@ -11,6 +11,20 @@ public enum OnboardingStep: Int, CaseIterable, Sendable, Equatable {
     public static var count: Int { allCases.count }
 }
 
+/// Decides when the welcome notch reveal runs: once per onboarding, only on
+/// the Welcome step and only while onboarding is unfinished.
+public struct OnboardingRevealTrigger: Equatable, Sendable {
+    public private(set) var didReveal = false
+
+    public init() {}
+
+    public mutating func shouldReveal(step: OnboardingStep, completed: Bool) -> Bool {
+        guard step == .welcome, !completed, !didReveal else { return false }
+        didReveal = true
+        return true
+    }
+}
+
 /// Pure step transitions, so the flow is tested without a window.
 public struct OnboardingFlow: Equatable, Sendable {
     public private(set) var step: OnboardingStep
