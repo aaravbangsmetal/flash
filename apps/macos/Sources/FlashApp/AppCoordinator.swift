@@ -26,16 +26,16 @@ public final class AppCoordinator {
     @ObservationIgnored private var core: CoreClient?
     @ObservationIgnored private let notch: any NotchPresenting
     @ObservationIgnored private let overlay: any OverlayPresenting
-    @ObservationIgnored private let sessionKeys: any SessionKeyMonitoring
-    @ObservationIgnored private let voice: any VoiceIO
+    @ObservationIgnored private let sessionKeys: any SessionControlling
+    @ObservationIgnored private let voice: any InterruptibleVoiceIO
     @ObservationIgnored private let tools: ToolRegistry
     @ObservationIgnored private let brain: any BrainSettingsProviding
 
     public init() {
         let notch = PlaceholderNotchPresenter()
         let overlay = OverlayPresenter()
-        let sessionKeys = PlaceholderSessionKeys()
-        let voice = PlaceholderVoice()
+        let sessionKeys = SessionKeyMonitor()
+        let voice = VoiceController()
         let tools = ToolRegistry()
         FlashTools.registerAll(in: tools, overlay: overlay)
         let brain = PlaceholderBrainSettings()
@@ -62,10 +62,14 @@ public final class AppCoordinator {
         notch.answer = ""
         steps = []
         notch.steps = []
+        isMuted = false
+        sessionKeys.sessionDidStart()
         core?.sessionStart()
     }
 
     public func stopSession(_ reason: StopReason) {
+        isMuted = false
+        sessionKeys.sessionDidStop()
         voice.stop()
         voice.interrupt()
         core?.sessionStop(reason)
@@ -80,8 +84,16 @@ public final class AppCoordinator {
         sessionKeys.onStart = { [weak self] in self?.startSession() }
         sessionKeys.onStop = { [weak self] in self?.stopSession(.escape) }
         sessionKeys.onMuteToggle = { [weak self] in self?.toggleMute() }
-        voice.onPartial = { [weak self] text in self?.core?.userPartial(text) }
-        voice.onFinal = { [weak self] text in self?.core?.userFinal(text) }
+        sessionKeys.onTimeout = { [weak self] in self?.stopSession(.timeout) }
+        voice.onPartial = { [weak self] text in
+            self?.sessionKeys.noteSpeech()
+            self?.core?.userPartial(text)
+        }
+        voice.onFinal = { [weak self] text in
+            self?.sessionKeys.noteSpeech()
+            self?.core?.userFinal(text)
+        }
+        voice.onInterrupt = { [weak self] in self?.core?.userInterrupt() }
     }
 
     private func toggleMute() {
@@ -90,7 +102,7 @@ public final class AppCoordinator {
         isMuted.toggle()
         if isMuted {
             voice.stop()
-        } else if state == .listening {
+        } else if state != .idle {
             voice.start()
         }
     }
@@ -119,6 +131,7 @@ public final class AppCoordinator {
                 answer = ""
                 notch.answer = ""
             case .idle:
+                isMuted = false
                 voice.stop()
                 voice.interrupt()
             case .acting, .speaking:
@@ -147,9 +160,12 @@ public final class AppCoordinator {
             if !text.isEmpty {
                 answer += text
                 notch.answer = answer
+                if SettingsKeys.speakAnswers.read(), SettingsKeys.answerWith.read() != .screen {
+                    voice.speak(text)
+                }
             }
-            if done, !answer.isEmpty, SettingsKeys.speakAnswers.read() {
-                voice.speak(answer)
+            if done {
+                voice.finishSpeaking()
             }
         case .audio:
             // P2.1: live engines play PCM audio through Voice.

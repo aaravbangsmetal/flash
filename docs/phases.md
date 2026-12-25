@@ -54,7 +54,7 @@ After this phase, Flash works end to end on a Mac: you tap ⌃⌥, ask, and it d
     - The cursor glides to a target, shows its label and plays the click ripple.
     - `cursor.point`, `draw.mark`, `draw.edit` and `draw.erase` work across displays.
     - Reduce Motion turns flights into fades.
-- [ ] **P1.3 Session keys and voice**
+- [x] **P1.3 Session keys and voice**
   - **Owns:** `apps/macos/Sources/Session/`, `apps/macos/Sources/Voice/`
   - **Done when:**
     - A ⌃⌥ tap starts a session, Esc Esc ends it, and a single Esc still reaches the app you're in.
