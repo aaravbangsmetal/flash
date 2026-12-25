@@ -8,7 +8,7 @@ To take a task, comment on its issue, or open one with the Task template if it d
 
 Builds the empty skeleton everything else plugs into. This phase is mostly sequential.
 
-- [ ] **P0.1 Core crate and C ABI**
+- [x] **P0.1 Core crate and C ABI**
   - **Owns:** `Cargo.toml`, `core/`, `include/flash_core.h`
   - **Needs:** none
   - **Done when:**
@@ -18,7 +18,7 @@ Builds the empty skeleton everything else plugs into. This phase is mostly seque
     - `BrainConfig`'s `Debug` output hides the key.
     - The session state machine handles `session.start`, `session.stop` and `user.final`, and its tests cover the stop and not-in-session cases.
     - `cargo fmt --check`, `cargo clippy -D warnings` and `cargo test` pass.
-- [ ] **P0.2 Mac app shell**
+- [x] **P0.2 Mac app shell**
   - **Owns:** `apps/macos/` (`Package.swift`, `FlashApp/`, `CoreBridge/`, `Design/`), `scripts/dev`, `scripts/bundle`, `scripts/package`
   - **Needs:** P0.1
   - **Done when:**
@@ -27,7 +27,7 @@ Builds the empty skeleton everything else plugs into. This phase is mostly seque
     - Events reach the main actor as typed Swift values.
     - `Design/Tokens.swift` contains every token in [design › tokens](design.md#tokens).
     - `scripts/package <version> <build>` builds a universal `Flash.app` into `dist/`, as `release.yml` expects.
-- [ ] **P0.3 CI for real code**
+- [x] **P0.3 CI for real code**
   - **Owns:** `scripts/check`, `.github/workflows/check.yml`, `.github/dependabot.yml`
   - **Needs:** P0.1, P0.2
   - **Done when:**

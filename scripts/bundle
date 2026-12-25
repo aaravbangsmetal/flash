@@ -1,0 +1,74 @@
+#!/bin/sh
+# Bundles a built executable into a .app with Flash's Info.plist and signs it.
+#   scripts/bundle <app-path> <executable> <bundle-id> <version> <build>
+# Shared by scripts/dev and scripts/package. Signs with $FLASH_SIGN_IDENTITY
+# when set, otherwise ad hoc. The app is a menu-bar agent (LSUIElement).
+set -eu
+cd "$(dirname "$0")/.."
+
+if [ $# -ne 5 ]; then
+  echo "usage: scripts/bundle <app> <executable> <bundle-id> <version> <build>" >&2
+  exit 2
+fi
+app=$1
+executable=$2
+bundle_id=$3
+version=$4
+build=$5
+
+if [ ! -x "$executable" ]; then
+  echo "bundle: executable not found: $executable" >&2
+  exit 1
+fi
+
+rm -rf "$app"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+cp "$executable" "$app/Contents/MacOS/Flash"
+chmod +x "$app/Contents/MacOS/Flash"
+
+cat > "$app/Contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<key>CFBundleExecutable</key>
+	<string>Flash</string>
+	<key>CFBundleIdentifier</key>
+	<string>${bundle_id}</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>Flash</string>
+	<key>CFBundleDisplayName</key>
+	<string>Flash</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>${version}</string>
+	<key>CFBundleVersion</key>
+	<string>${build}</string>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.productivity</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>26.0</string>
+	<key>LSUIElement</key>
+	<true/>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Flash uses the microphone while a session is open so you can talk to it.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Flash turns your speech into text so it can act on what you ask.</string>
+</dict>
+</plist>
+PLIST
+
+if [ -n "${FLASH_SIGN_IDENTITY:-}" ]; then
+  codesign --force --options runtime --timestamp --sign "$FLASH_SIGN_IDENTITY" "$app"
+else
+  codesign --force --options runtime --timestamp=none --sign - "$app"
+fi
+codesign --verify --strict "$app"
+echo "bundle: $app ($bundle_id $version, build $build)"

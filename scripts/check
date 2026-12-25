@@ -41,12 +41,16 @@ if [ "$mode" = "--core-only" ]; then
 fi
 
 if [ -f apps/macos/Package.swift ]; then
+  step "macos: core static library"
+  cargo build -p flash-core
   step "macos: build"
   swift build --package-path apps/macos
   if [ -d apps/macos/Tests ]; then
     step "macos: test"
     swift test --package-path apps/macos
   fi
+  step "macos: app checks"
+  swift run --package-path apps/macos flash-app-test
 else
   step "macos: app not created yet (P0.2), skipped"
 fi

@@ -1,0 +1,27 @@
+#!/bin/sh
+# Builds the core (debug) and the app, bundles dist/Flash Dev.app and launches
+# it. Pass --no-launch to stop before launching (used by checks).
+set -eu
+cd "$(dirname "$0")/.."
+
+launch=1
+for arg in "$@"; do
+  case $arg in
+    --no-launch) launch=0 ;;
+    *)
+      echo "usage: scripts/dev [--no-launch]" >&2
+      exit 2
+      ;;
+  esac
+done
+
+cargo build -p flash-core
+swift build --package-path apps/macos
+bin=$(swift build --package-path apps/macos --show-bin-path)
+
+scripts/bundle "dist/Flash Dev.app" "$bin/FlashApp" \
+  io.github.aaravbangsmetal.flash.dev 0.0.0 1
+
+if [ "$launch" = 1 ]; then
+  open "dist/Flash Dev.app"
+fi

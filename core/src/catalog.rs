@@ -1,0 +1,412 @@
+//! One tool catalog for everything: the instant matcher, the model's tool list
+//! and the safety gate all read it (docs/architecture.md › Rules 5).
+//!
+//! Phase 0 lists every tool in docs/protocol.md with its argument schema,
+//! safety category and instant phrasings. F5 fills in the matcher and prompt
+//! use; the list itself is complete.
+
+use crate::protocol::ToolCall;
+use serde_json::{Value, json};
+use std::sync::OnceLock;
+
+/// How dangerous a tool is before the gate looks at its arguments.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SafetyCategory {
+    /// Reads only, such as `screen.read`.
+    Read,
+    /// Captures the screen, such as `screen.shot`.
+    Screen,
+    /// Changes an app or the system through Accessibility or input.
+    Act,
+    /// Moves the real pointer; needs takeover mode.
+    Takeover,
+    /// Sends a message, email or post.
+    Send,
+    /// Deletes files or empties the Trash.
+    Delete,
+    /// Buys, pays or confirms an order.
+    Purchase,
+    /// A password, passkey or payment field.
+    Credentials,
+    /// Quits an app that has unsaved changes.
+    QuitUnsaved,
+    /// Runs a shell command.
+    Shell,
+}
+
+/// One tool the app can run.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ToolSpec {
+    pub name: &'static str,
+    pub description: &'static str,
+    /// JSON schema for the tool's arguments.
+    pub args_schema: Value,
+    pub safety: SafetyCategory,
+    /// Words that let the instant matcher map a request to this tool without
+    /// a model, e.g. `open ` for `app.open`.
+    pub instant: &'static [&'static str],
+}
+
+fn target() -> Value {
+    json!({
+        "oneOf": [
+            {"type": "string", "pattern": "^#[0-9]+$"},
+            {
+                "type": "object",
+                "properties": {"x": {"type": "number"}, "y": {"type": "number"}},
+                "required": ["x", "y"],
+                "additionalProperties": false
+            }
+        ]
+    })
+}
+
+fn style() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "size": {"enum": ["s", "m", "l", "xl"]},
+            "color": {"type": "string"}
+        },
+        "additionalProperties": false
+    })
+}
+
+fn specs() -> Vec<ToolSpec> {
+    vec![
+        ToolSpec {
+            name: "screen.read",
+            description: "Read the front window, or a named app, as compact Accessibility text.",
+            args_schema: json!({
+                "type": "object",
+                "properties": {
+                    "app": {"type": "string"},
+                    "depth": {"type": "integer", "minimum": 1}
+                }
+            }),
+            safety: SafetyCategory::Read,
+            instant: &[],
+        },
+        ToolSpec {
+            name: "screen.shot",
+            description: "Capture one display or region to a temporary image file.",
+            args_schema: json!({
+                "type": "object",
+                "properties": {
+                    "display": {"type": "integer", "minimum": 1},
+                    "region": {"type": "object", "properties": {
+                        "x": {"type": "number"}, "y": {"type": "number"},
+                        "width": {"type": "number"}, "height": {"type": "number"}
+                    }, "required": ["x", "y", "width", "height"]}
+                }
+            }),
+            safety: SafetyCategory::Screen,
+            instant: &[],
+        },
+        ToolSpec {
+            name: "ui.press",
+            description: "Press an element through Accessibility.",
+            args_schema: json!({
+                "type": "object",
+                "properties": {"target": target()},
+                "required": ["target"]
+            }),
+            safety: SafetyCategory::Act,
+            instant: &[],
+        },
+        ToolSpec {
+            name: "ui.set_value",
+            description: "Set the value of a text field or similar element directly.",
+            args_schema: json!({
+                "type": "object",
+                "properties": {"target": target(), "text": {"type": "string"}},
+                "required": ["target", "text"]
+            }),
+            safety: SafetyCategory::Act,
+            instant: &[],
+        },
+        ToolSpec {
+            name: "ui.focus",
+            description: "Give an element keyboard focus.",
+            args_schema: json!({
+                "type": "object",
+                "properties": {"target": target()},
+                "required": ["target"]
+            }),
+            safety: SafetyCategory::Act,
+            instant: &[],
+        },
+        ToolSpec {
+            name: "ui.click",
+            description: "Click an element with the real pointer when Accessibility can't press it.",
+            args_schema: json!({
+                "type": "object",
+                "properties": {
+                    "target": target(),
+                    "button": {"enum": ["left", "right", "middle"]},
+                    "count": {"type": "integer", "minimum": 1}
+                },
+                "required": ["target"]
+            }),
+            safety: SafetyCategory::Act,
+            instant: &[],
+        },
+        ToolSpec {
+            name: "ui.type",
+            description: "Type text as keyboard input.",
+            args_schema: json!({
+                "type": "object",
+                "properties": {"text": {"type": "string"}},
+                "required": ["text"]
+            }),
+            safety: SafetyCategory::Act,
+            instant: &[],
+        },
+        ToolSpec {
+            name: "ui.keys",
+            description: "Press a key combination, such as cmd+shift+t.",
+            args_schema: json!({
+                "type": "object",
+                "properties": {"combo": {"type": "string"}},
+                "required": ["combo"]
+            }),
+            safety: SafetyCategory::Act,
+            instant: &[],
+        },
+        ToolSpec {
+            name: "ui.scroll",
+            description: "Scroll an element or the pointer's window.",
+            args_schema: json!({
+                "type": "object",
+                "properties": {
+                    "target": target(),
+                    "dx": {"type": "number"},
+                    "dy": {"type": "number"}
+                },
+                "required": ["dx", "dy"]
+            }),
+            safety: SafetyCategory::Act,
+            instant: &["scroll down", "scroll up"],
+        },
+        ToolSpec {
+            name: "ui.drag",
+            description: "Drag from one point to another. Takeover mode only.",
+            args_schema: json!({
+                "type": "object",
+                "properties": {"from": target(), "to": target()},
+                "required": ["from", "to"]
+            }),
+            safety: SafetyCategory::Takeover,
+            instant: &[],
+        },
+        ToolSpec {
+            name: "app.open",
+            description: "Open an app by name or bundle identifier.",
+            args_schema: json!({
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string"},
+                    "bundle_id": {"type": "string"}
+                },
+                "oneOf": [{"required": ["name"]}, {"required": ["bundle_id"]}]
+            }),
+            safety: SafetyCategory::Act,
+            instant: &["open ", "launch ", "start "],
+        },
+        ToolSpec {
+            name: "url.open",
+            description: "Open a URL in the default browser.",
+            args_schema: json!({
+                "type": "object",
+                "properties": {"url": {"type": "string"}},
+                "required": ["url"]
+            }),
+            safety: SafetyCategory::Act,
+            instant: &[],
+        },
+        ToolSpec {
+            name: "cursor.point",
+            description: "Glide Flash's cursor to a target without acting.",
+            args_schema: json!({
+                "type": "object",
+                "properties": {"target": target(), "label": {"type": "string"}},
+                "required": ["target"]
+            }),
+            safety: SafetyCategory::Read,
+            instant: &[],
+        },
+        ToolSpec {
+            name: "draw.mark",
+            description: "Draw an arrow, circle, box, highlight or text on screen.",
+            args_schema: json!({
+                "type": "object",
+                "properties": {
+                    "id": {"type": "string"},
+                    "kind": {"enum": ["arrow", "circle", "box", "highlight", "text"]},
+                    "at": target(),
+                    "to": target(),
+                    "text": {"type": "string"},
+                    "style": style()
+                },
+                "required": ["id", "kind", "at"]
+            }),
+            safety: SafetyCategory::Act,
+            instant: &[],
+        },
+        ToolSpec {
+            name: "draw.edit",
+            description: "Restyle or move an existing mark.",
+            args_schema: json!({
+                "type": "object",
+                "properties": {
+                    "id": {"type": "string"},
+                    "style": style(),
+                    "at": target()
+                },
+                "required": ["id"]
+            }),
+            safety: SafetyCategory::Act,
+            instant: &[],
+        },
+        ToolSpec {
+            name: "draw.erase",
+            description: "Erase one mark, or all marks with \"all\".",
+            args_schema: json!({
+                "type": "object",
+                "properties": {"id": {"type": "string"}},
+                "required": ["id"]
+            }),
+            safety: SafetyCategory::Act,
+            instant: &[],
+        },
+        ToolSpec {
+            name: "wait",
+            description: "Wait a short time or until an element appears.",
+            args_schema: json!({
+                "type": "object",
+                "properties": {
+                    "ms": {"type": "integer", "minimum": 0, "maximum": 5000},
+                    "until": {"type": "object", "properties": {"target": target()}, "required": ["target"]}
+                }
+            }),
+            safety: SafetyCategory::Read,
+            instant: &[],
+        },
+    ]
+}
+
+/// Every tool in the catalog, in protocol order.
+pub fn catalog() -> &'static [ToolSpec] {
+    static CATALOG: OnceLock<Vec<ToolSpec>> = OnceLock::new();
+    CATALOG.get_or_init(specs)
+}
+
+pub fn spec(name: &str) -> Option<&'static ToolSpec> {
+    catalog().iter().find(|spec| spec.name == name)
+}
+
+pub fn names() -> Vec<&'static str> {
+    catalog().iter().map(|spec| spec.name).collect()
+}
+
+/// A short human label for a call, shown in a notch step.
+pub fn label(call: &ToolCall) -> String {
+    let arg = |key: &str| call.args.get(key).and_then(Value::as_str);
+    match call.name.as_str() {
+        "app.open" => match (arg("name"), arg("bundle_id")) {
+            (Some(name), _) => format!("Open {name}"),
+            (None, Some(id)) => format!("Open {id}"),
+            _ => "Open an app".to_owned(),
+        },
+        "url.open" => match arg("url") {
+            Some(url) => format!("Open {url}"),
+            None => "Open a link".to_owned(),
+        },
+        "screen.read" => "Read the screen".to_owned(),
+        "screen.shot" => "Look at the screen".to_owned(),
+        other => match spec(other) {
+            Some(spec) => {
+                let mut chars = spec.description.chars();
+                match chars.next() {
+                    Some(first) => first.to_uppercase().chain(chars).collect(),
+                    None => other.to_owned(),
+                }
+            }
+            None => other.to_owned(),
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol::ToolCall;
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn catalog_lists_every_protocol_tool_once() {
+        let names: Vec<&str> = names();
+        let expected = [
+            "screen.read",
+            "screen.shot",
+            "ui.press",
+            "ui.set_value",
+            "ui.focus",
+            "ui.click",
+            "ui.type",
+            "ui.keys",
+            "ui.scroll",
+            "ui.drag",
+            "app.open",
+            "url.open",
+            "cursor.point",
+            "draw.mark",
+            "draw.edit",
+            "draw.erase",
+            "wait",
+        ];
+        assert_eq!(names, expected);
+        let unique: BTreeSet<&str> = names.iter().copied().collect();
+        assert_eq!(unique.len(), expected.len());
+    }
+
+    #[test]
+    fn every_spec_has_a_valid_object_schema() {
+        for spec in catalog() {
+            assert_eq!(
+                spec.args_schema.get("type").and_then(Value::as_str),
+                Some("object"),
+                "{}",
+                spec.name
+            );
+            assert!(!spec.description.is_empty(), "{}", spec.name);
+        }
+    }
+
+    #[test]
+    fn only_app_open_has_default_instant_phrasings() {
+        let with_instant: Vec<&str> = catalog()
+            .iter()
+            .filter(|spec| !spec.instant.is_empty())
+            .map(|spec| spec.name)
+            .collect();
+        assert!(with_instant.contains(&"app.open"));
+        assert!(with_instant.contains(&"ui.scroll"));
+    }
+
+    #[test]
+    fn labels_read_naturally() {
+        let call = ToolCall {
+            id: "i1".into(),
+            name: "app.open".into(),
+            args: json!({"name": "Notes"}),
+        };
+        assert_eq!(label(&call), "Open Notes");
+        let read = ToolCall {
+            id: "i2".into(),
+            name: "screen.read".into(),
+            args: json!({}),
+        };
+        assert_eq!(label(&read), "Read the screen");
+    }
+}

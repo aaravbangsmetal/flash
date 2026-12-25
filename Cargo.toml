@@ -1,0 +1,13 @@
+[workspace]
+resolver = "3"
+members = ["core"]
+
+[workspace.package]
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/aaravbangsmetal/flash"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+panic = "abort"

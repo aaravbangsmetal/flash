@@ -26,16 +26,18 @@ Flash is an assistant that lives in the Mac's notch and uses the computer for yo
 
 ## Commands
 
-Phase 0 adds these; until then the repo is docs only.
-
-- `scripts/dev`: build the core and the app, bundle `Flash.app`, and launch it.
-- `scripts/check`: everything CI runs: format, lint, build and test for the core and the app. Run it before handing work off.
+- `scripts/dev`: build the core (debug) and the app, bundle `dist/Flash Dev.app`, and launch it. `scripts/dev --no-launch` stops before launching.
+- `scripts/check`: everything CI runs: format, lint, build and test for the core and the app. Run it before handing work off. `scripts/check --core-only` runs the docs links and the core only (the Linux CI job).
+- `scripts/package <version> <build>`: build a universal release `Flash.app` into `dist/`. Signs with `$FLASH_SIGN_IDENTITY` when set, otherwise ad hoc.
 - `cargo test -p flash-core`: core tests only.
+- `swift run --package-path apps/macos flash-app-test`: the app's checks; add `--render <dir>` to render registered SwiftUI surfaces in light and dark at 2×.
+- `scripts/bundle <app> <executable> <bundle-id> <version> <build>`: shared by `dev` and `package`.
 
 Toolchain:
 - Rust version from `rust-toolchain.toml`;
 - Xcode 26 or later;
-- macOS 26 or later.
+- macOS 26 or later;
+- `rustup target add x86_64-apple-darwin` once, for universal release builds.
 
 Don't invent commands. If you add one, document it here in the same PR.
 

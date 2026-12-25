@@ -6,4 +6,9 @@ updates:
       interval: weekly
     open-pull-requests-limit: 5
     labels: [dependencies, "area: ci"]
-  # P0.3 adds a cargo entry once Cargo.toml exists.
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    labels: [dependencies, "area: core"]
