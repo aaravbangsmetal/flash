@@ -69,7 +69,7 @@ After this phase, Flash works end to end on a Mac: you tap ⌃⌥, ask, and it d
     - `screen.read` returns compact text with `#N` references, in under 50 ms for a typical window.
     - Accessibility actions are preferred over synthetic input.
     - A missing permission returns `permission_missing`.
-- [ ] **P1.5 Core brain loop**
+- [x] **P1.5 Core brain loop**
   - **Owns:** `core/`
   - **Done when:**
     - The tool catalog drives the instant matcher, the model's tool list and the safety gate.
