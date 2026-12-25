@@ -33,10 +33,10 @@ public enum SettingsSection: String, CaseIterable, Identifiable, Hashable, Senda
         case .general: "gearshape"
         case .brains: "brain.head.profile"
         case .voice: "waveform"
-        case .look: "eye"
-        case .control: "hand.raised"
+        case .look: "paintbrush"
+        case .control: "cursorarrow.click.2"
         case .permissions: "lock.shield"
-        case .privacy: "lock.fill"
+        case .privacy: "hand.raised"
         case .about: "info.circle"
         }
     }
