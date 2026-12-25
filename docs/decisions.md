@@ -147,3 +147,22 @@ Format: **context**, **decision**, **consequences**.
 - **Consequences:**
   - The cap is a constant in the core, not a setting, so it can't be raised by a model or a style request.
   - A rare long task could hit 40 calls. The failed turn drops the engine, so the next request starts a fresh conversation.
+
+## D17. Dev builds name their designated requirement
+
+- **Context:** The owner's first live run showed the dev build losing its Accessibility grant after every rebuild (`tccd`: "Failed to match existing code requirement"), and the Microphone prompt refused outright because the hardened runtime had no `com.apple.security.device.audio-input` entitlement. There is no signing certificate on that Mac, and the project must not create one or touch a keychain.
+- **Decision:**
+  - Every build is signed with `apps/macos/Flash.entitlements`, which holds only `com.apple.security.device.audio-input`. Flash sends no Apple Events, so it has no Apple Events entitlement or usage string.
+  - `scripts/dev` signs ad hoc with an explicit designated requirement, `identifier "io.github.aaravbangsmetal.flash.dev"`, through `FLASH_DEV_SIGNING=1`. Release builds keep the default requirement: Developer ID when the secrets are set, otherwise the ad hoc build's own cdhash.
+- **Consequences:**
+  - Grants made to a dev build survive rebuilds. The first build with the new requirement still needs one fresh grant, because the old grant was stored against an old cdhash ([runbook](../tests/e2e/README.md#2-grant-the-permissions)).
+  - Any ad hoc build that claims the dev identifier satisfies the dev requirement. That's acceptable only because it's the developer's own dev bundle, which is why release builds never use it. See [release › designated requirements](release.md#designated-requirements).
+
+## D18. Flash's voice plays through the mic's engine
+
+- **Context:** Answers were spoken with `AVSpeechSynthesizer` straight to the output device. Voice processing on the mic's engine can only cancel audio that engine plays, so on speakers Flash could hear itself and interrupt its own answer (#32). The notch's level also had no measurement of Flash's own speech.
+- **Decision:** Answers are rendered sentence by sentence with `AVSpeechSynthesizer.write`, converted to one 48 kHz mono format, and scheduled on an `AVAudioPlayerNode` attached to the voice-processing `AVAudioEngine` that owns the mic tap. A tap on that player measures Flash's level from the samples actually played. An answer stays on the engine it started on; while the mic is off it uses an output-only engine instead.
+- **Consequences:**
+  - Echo cancellation has Flash's voice as its reference. An interrupt stops the player and drops every scheduled buffer at once.
+  - Muting in the middle of an answer cuts the rest of the sentence that was playing on the mic's engine; the next sentence plays on the output-only engine.
+  - The barge-in threshold still needs measuring live on speakers and headphones (#32).

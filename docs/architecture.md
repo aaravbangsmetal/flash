@@ -55,7 +55,7 @@ Phase 0 creates `core/`, `include/` and `apps/macos/`. See [phases](phases.md).
 | `Notch/` | The notch shape, its states, the step card and answers |
 | `Overlay/` | Flash's cursor, its flight, click ripples, drawings and on-screen text |
 | `Session/` | ⌃⌥ tap, Esc Esc, session timeout, mute |
-| `Voice/` | Mic with echo cancellation, streaming speech-to-text, speech output, interrupting |
+| `Voice/` | Mic with echo cancellation, streaming speech-to-text, speech output, interrupting, voice levels |
 | `Tools/` | Accessibility reading and actions, synthetic input, screen capture, opening apps and URLs |
 | `Settings/` | The Settings window |
 | `Onboarding/` | The first-launch window |
@@ -95,6 +95,15 @@ In order of preference:
 1. Accessibility actions (`ui.press`, `ui.set_value`, `ui.focus`): exact, fast, and they don't move your mouse.
 2. System services (`app.open`, `url.open`, Shortcuts, AppleScript only for apps that support it).
 3. Synthetic input (`ui.click`, `ui.type`, `ui.keys`, `ui.drag`), using global coordinates.
+
+## Voice
+
+- **One audio engine.** The mic and Flash's speech share one `AVAudioEngine` with voice processing on. Answers are rendered with `AVSpeechSynthesizer.write` and played through an `AVAudioPlayerNode` on that engine, so echo cancellation has Flash's own voice as its reference and the barge-in detector hears only you. While the mic is muted, answers play on a separate output-only engine that never opens the mic.
+- **Levels.** Both voices are metered from their real samples: RMS per 20 ms window, converted to dBFS and mapped from a -50 dBFS floor to a -10 dBFS ceiling, through a fast-attack, slow-release envelope. Taps deliver 100 ms at a time, so the windows are replayed at wall-clock speed and published about 30 times a second. The notch gets the user's level while listening, Flash's while speaking, and nil otherwise. Nothing in the level path is random.
+
+## Diagnostics
+
+The app writes to the unified log with `os.Logger`. The subsystem is the bundle identifier and each area has a category (`app`, `session`, `permissions`, `voice`, `speech`, `core`, `tools`). Lines carry states, IDs, error codes and timings only, never what was said, typed, shown or answered, and never a key. See [the runbook](../tests/e2e/README.md#7-if-something-fails) for the command that reads them.
 
 ## Speed
 
