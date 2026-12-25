@@ -15,6 +15,27 @@ public enum Tokens {
         public static let cardMaxHeight: CGFloat = 420
         /// Bottom corners follow the hardware notch's continuous curve.
         public static let cornerRadius: CGFloat = 16
+        /// Resting glass pill width where there is no hardware notch: fits the
+        /// glyph and the voice level with breathing room.
+        public static let pillWidth: CGFloat = 140
+        /// Resting pill height: matches the 32-pt notch band beside the menu bar.
+        public static let pillHeight: CGFloat = 32
+        /// Matched-geometry morph between states.
+        public static let morphDuration: TimeInterval = 0.35
+        /// Fade for content once the shape leads the transition.
+        public static let contentFade: TimeInterval = 0.16
+        /// Delay before content fades in, so the shape morphs first.
+        public static let contentDelay: TimeInterval = 0.18
+        /// Voice level bar width: thin enough for four bars in a notch ear.
+        public static let levelBarWidth: CGFloat = 2
+        /// Tallest voice level bar: 14 pt fits inside the 28-pt ear.
+        public static let levelBarHeight: CGFloat = 14
+        /// Thinking shimmer length: a short highlight on the lower edge.
+        public static let shimmerWidth: CGFloat = 44
+        /// Thinking shimmer thickness: a 2-pt line along the lower edge.
+        public static let shimmerHeight: CGFloat = 2
+        /// Time for the thinking shimmer to cross the lower edge.
+        public static let shimmerDuration: TimeInterval = 1.6
     }
 
     public enum Cursor {

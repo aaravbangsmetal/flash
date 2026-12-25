@@ -39,7 +39,7 @@ Builds the empty skeleton everything else plugs into. This phase is mostly seque
 
 After this phase, Flash works end to end on a Mac: you tap ⌃⌥, ask, and it does it, with one text model. Every task needs Phase 0.
 
-- [ ] **P1.1 Notch**
+- [x] **P1.1 Notch**
   - **Owns:** `apps/macos/Sources/Notch/`
   - **Done when:**
     - The panel sits over the notch on every Space and over full-screen apps, and screen captures can't see it.
