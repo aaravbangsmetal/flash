@@ -118,11 +118,20 @@ fn ask_first_category(
                 return Some(SafetyCategory::Credentials);
             }
             let text = call.args.get("text").and_then(Value::as_str)?;
-            looks_like_shell(text).then_some(SafetyCategory::Shell)
+            if looks_like_shell(text) {
+                return Some(SafetyCategory::Shell);
+            }
+            // A line break in a compose field is often what sends it.
+            (text.contains(['\n', '\r']) && screen_offers_sending(context))
+                .then_some(SafetyCategory::Send)
         }
         "ui.keys" => {
             let combo = call.args.get("combo").and_then(Value::as_str)?;
-            combo_category(combo)
+            if let Some(category) = combo_category(combo) {
+                return Some(category);
+            }
+            (presses_return(combo) && screen_offers_sending(context))
+                .then_some(SafetyCategory::Send)
         }
         _ => None,
     }
@@ -175,6 +184,27 @@ fn combo_category(combo: &str) -> Option<SafetyCategory> {
         return Some(SafetyCategory::Delete);
     }
     None
+}
+
+/// Return or Enter, with or without modifiers.
+fn presses_return(combo: &str) -> bool {
+    let lower = combo.to_lowercase().replace(' ', "");
+    lower
+        .split('+')
+        .any(|part| matches!(part, "return" | "enter" | "↩" | "⏎"))
+}
+
+/// True when the latest screen has a button or menu item that sends, posts
+/// or submits, so pressing Return there may send it.
+fn screen_offers_sending(context: &Context<'_>) -> bool {
+    let Some(screen) = context.screen else {
+        return false;
+    };
+    screen.lines().any(|line| {
+        let text = normalize(line);
+        let control = mentions_phrase(&text, "button") || mentions_phrase(&text, "menu item");
+        control && mentions(&text, SUBMIT_BY_KEY_WORDS)
+    })
 }
 
 fn has_sensitive_arg(args: &Value) -> bool {
@@ -252,6 +282,11 @@ const SEND_WORDS: &[&str] = &[
     "tweet",
     "place comment",
     "add comment",
+];
+
+/// Controls whose action Return usually triggers in a compose window.
+const SUBMIT_BY_KEY_WORDS: &[&str] = &[
+    "send", "reply", "post", "submit", "tweet", "publish", "comment",
 ];
 
 const DELETE_WORDS: &[&str] = &[
@@ -614,6 +649,65 @@ mod tests {
                 &plain
             ),
             Verdict::Ask("Run this shell command?".into())
+        );
+    }
+
+    #[test]
+    fn return_where_the_screen_can_send_asks() {
+        let settings = Settings::default();
+        let compose = "#1 window \"New Message\"\n#2 text area \"Message\"\n#3 button \"Send\"";
+        let notes = "#1 window \"Notes\"\n#2 text area \"Body\"\n#3 button \"Share\"";
+        let with = |screen| Context {
+            screen: Some(screen),
+            last_element: None,
+        };
+        for combo in ["return", "cmd+return", "Enter", "shift + enter"] {
+            assert_eq!(
+                check_with(
+                    &call("ui.keys", json!({"combo": combo})),
+                    &settings,
+                    &with(compose)
+                ),
+                Verdict::Ask("Send this?".into()),
+                "{combo}"
+            );
+            assert_eq!(
+                check_with(
+                    &call("ui.keys", json!({"combo": combo})),
+                    &settings,
+                    &with(notes)
+                ),
+                Verdict::Allow,
+                "{combo}"
+            );
+        }
+        assert_eq!(
+            check_with(
+                &call("ui.type", json!({"text": "see you\n"})),
+                &settings,
+                &with(compose)
+            ),
+            Verdict::Ask("Send this?".into())
+        );
+        assert_eq!(
+            check_with(
+                &call("ui.type", json!({"text": "hello"})),
+                &settings,
+                &with(compose)
+            ),
+            Verdict::Allow
+        );
+        assert_eq!(
+            check_with(
+                &call("ui.type", json!({"text": "line\nline"})),
+                &settings,
+                &with(notes)
+            ),
+            Verdict::Allow
+        );
+        assert_eq!(
+            check(&call("ui.keys", json!({"combo": "return"})), &settings),
+            Verdict::Allow
         );
     }
 

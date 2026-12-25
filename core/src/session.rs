@@ -17,11 +17,15 @@ use crate::protocol::{
     StepStatus, Target, ToolCall,
 };
 use serde_json::Value;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 /// How many finished steps the prompt shows the model.
 const MAX_RECENT_STEPS: usize = 12;
+
+/// A turn that keeps asking for tools past this is stopped, so a confused
+/// model can't act or spend forever.
+const MAX_CALLS_PER_TURN: usize = 40;
 
 type Factory =
     Box<dyn Fn(&BrainConfig, &[ToolSpec]) -> Result<Box<dyn Engine>, EngineError> + Send>;
@@ -55,6 +59,16 @@ pub struct Session {
     recent_steps: Vec<RecentStep>,
     last_element: Option<String>,
     call_names: HashMap<String, String>,
+    /// Calls and confirms from a turn that was replaced or interrupted. Their
+    /// late answers are expected and ignored quietly.
+    dropped: HashSet<String>,
+    /// The words of an instant request, kept so a failed instant call can
+    /// fall back to the model.
+    instant_text: Option<String>,
+    /// Tool calls the model asked for in this turn.
+    turn_calls: usize,
+    /// A permission or OS block was already explained in this turn.
+    explained_block: bool,
 }
 
 impl Default for Session {
@@ -89,6 +103,10 @@ impl Session {
             recent_steps: Vec::new(),
             last_element: None,
             call_names: HashMap::new(),
+            dropped: HashSet::new(),
+            instant_text: None,
+            turn_calls: 0,
+            explained_block: false,
         }
     }
 
@@ -156,11 +174,22 @@ impl Session {
 
     fn on_config(&mut self, brain: Option<BrainConfig>, settings: Settings) -> Vec<Outbound> {
         self.settings = settings;
-        if self.brain != brain {
-            self.brain = brain;
-            self.drop_engine();
+        if self.brain == brain {
+            return Vec::new();
         }
-        Vec::new()
+        let was_running = self.model_running;
+        self.brain = brain;
+        self.drop_engine();
+        if !was_running || !self.active() {
+            return Vec::new();
+        }
+        // The brain changed under a running turn: its engine is gone, so end
+        // the turn instead of leaving the notch thinking forever.
+        self.queue.clear();
+        self.turn_finished = true;
+        let mut events = self.close_say();
+        events.extend(self.maybe_listen());
+        events
     }
 
     fn on_start(&mut self) -> Vec<Outbound> {
@@ -181,13 +210,21 @@ impl Session {
         self.screen = None;
         self.recent_steps.clear();
         self.last_element = None;
+        self.dropped.clear();
     }
 
     fn on_interrupt(&mut self) -> Vec<Outbound> {
-        // The current step finishes; queued steps and the reply in progress are
-        // dropped.
-        self.drop_engine();
+        // The current step finishes; queued steps, unanswered confirms and the
+        // reply in progress are dropped. The engine is cancelled, not dropped,
+        // so the conversation so far is kept for the next turn.
+        if let Some(engine) = self.engine.as_mut() {
+            engine.cancel();
+        }
+        self.model_running = false;
         self.queue.clear();
+        self.dropped.extend(self.confirms.drain().map(|(id, _)| id));
+        self.pending_confirm = false;
+        self.instant_text = None;
         self.turn_finished = true;
         let mut events = Vec::new();
         if self.say_open {
@@ -217,7 +254,11 @@ impl Session {
 
     fn reset_turn(&mut self) {
         self.in_flight = None;
-        self.labels.clear();
+        self.dropped.extend(self.labels.drain().map(|(id, _)| id));
+        self.dropped.extend(self.confirms.drain().map(|(id, _)| id));
+        self.instant_text = None;
+        self.turn_calls = 0;
+        self.explained_block = false;
         self.call_names.clear();
         self.queue.clear();
         self.confirms.clear();
@@ -286,11 +327,18 @@ impl Session {
                 label: call.label,
             });
             self.turn_finished = true;
+            self.instant_text = Some(text.to_owned());
             let mut events = self.set(SessionState::Acting);
             events.extend(self.dispatch_next());
             events.extend(self.maybe_listen());
             return events;
         }
+        self.start_model_turn(text, previous_model_running)
+    }
+
+    /// Sends the user's words to the engine for the configured brain.
+    fn start_model_turn(&mut self, text: &str, previous_model_running: bool) -> Vec<Outbound> {
+        self.turn_finished = false;
         let Some(brain) = self.brain.clone() else {
             return vec![
                 Outbound::Say {
@@ -376,6 +424,14 @@ impl Session {
                 }
                 EngineEvent::ToolCall(call) => {
                     events.extend(self.close_say());
+                    self.turn_calls += 1;
+                    if self.turn_calls > MAX_CALLS_PER_TURN {
+                        events.extend(self.fail_turn(EngineError::new(
+                            ErrorCode::BrainFailed,
+                            "too many tool calls in one turn",
+                        )));
+                        break;
+                    }
                     self.next_id += 1;
                     let label = catalog::label(&call);
                     let id = if call.id.is_empty() {
@@ -552,6 +608,9 @@ impl Session {
         error: Option<String>,
     ) -> Vec<Outbound> {
         let Some(label) = self.labels.remove(&id) else {
+            if self.dropped.remove(&id) {
+                return Vec::new();
+            }
             return vec![error_event(ErrorCode::UnknownTool, format!("no call {id}"))];
         };
         let name = self.call_names.remove(&id);
@@ -570,12 +629,84 @@ impl Session {
             self.screen = Some(text);
         }
         self.remember_step(&label, status);
-        self.notify_engine_result(&id, ok, output, error);
-        let mut events = vec![Outbound::Step { id, label, status }];
+        let explained = if ok {
+            Vec::new()
+        } else {
+            self.explain_failure(error.as_deref(), &output)
+        };
+        self.notify_engine_result(&id, ok, output, error.clone());
+        let mut events = vec![Outbound::Step {
+            id,
+            label: label.clone(),
+            status,
+        }];
+        let blocked = !explained.is_empty();
+        events.extend(explained);
+        if let Some(text) = self.instant_text.take()
+            && !ok
+            && !blocked
+        {
+            events.extend(self.instant_fallback(&text, &label));
+            return events;
+        }
         events.extend(self.dispatch_next());
         events.extend(self.drain_engine());
         events.extend(self.maybe_listen());
         events
+    }
+
+    /// A failed instant call hands the words to the model, which may know
+    /// another way; without a model, Flash says what it couldn't do.
+    fn instant_fallback(&mut self, text: &str, label: &str) -> Vec<Outbound> {
+        if self.brain.is_some() {
+            let mut events = self.start_model_turn(text, false);
+            events.extend(self.maybe_listen());
+            return events;
+        }
+        let mut chars = label.chars();
+        let action: String = match chars.next() {
+            Some(first) => first.to_lowercase().chain(chars).collect(),
+            None => "do that".to_owned(),
+        };
+        let mut events = vec![Outbound::Say {
+            text: format!("I couldn't {action}."),
+            done: true,
+        }];
+        events.extend(self.maybe_listen());
+        events
+    }
+
+    /// Says why a step was blocked when the shell reports a missing
+    /// permission or an OS block (docs/behaviour.md › When something goes
+    /// wrong), once per turn, and raises the matching error so the shell can
+    /// offer the right settings.
+    fn explain_failure(&mut self, error: Option<&str>, output: &Value) -> Vec<Outbound> {
+        let (code, text) = match error {
+            Some("permission_missing") => {
+                let permission = output
+                    .get("permission")
+                    .and_then(Value::as_str)
+                    .map(permission_title)
+                    .unwrap_or_else(|| "a".to_owned());
+                (
+                    ErrorCode::PermissionMissing,
+                    format!("Flash needs the {permission} permission for that."),
+                )
+            }
+            Some("blocked_by_os") => (
+                ErrorCode::BlockedByOs,
+                "macOS is blocking that step. Please do it yourself, then carry on.".to_owned(),
+            ),
+            _ => return Vec::new(),
+        };
+        if self.explained_block {
+            return vec![error_event(code, "tool reported a block".to_owned())];
+        }
+        self.explained_block = true;
+        vec![
+            Outbound::Say { text, done: true },
+            error_event(code, "tool reported a block".to_owned()),
+        ]
     }
 
     fn remember_step(&mut self, label: &str, status: StepStatus) {
@@ -601,6 +732,9 @@ impl Session {
 
     fn on_confirm_result(&mut self, id: String, allow: bool) -> Vec<Outbound> {
         let Some(pending) = self.confirms.remove(&id) else {
+            if self.dropped.remove(&id) {
+                return Vec::new();
+            }
             return vec![error_event(
                 ErrorCode::BadMessage,
                 format!("no confirm {id}"),
@@ -652,6 +786,21 @@ impl Session {
 
 fn error_event(code: ErrorCode, message: String) -> Outbound {
     Outbound::Error { code, message }
+}
+
+/// `screen_recording` → `Screen Recording`.
+fn permission_title(raw: &str) -> String {
+    raw.split(['_', ' '])
+        .filter(|word| !word.is_empty())
+        .map(|word| {
+            let mut chars = word.chars();
+            match chars.next() {
+                Some(first) => first.to_uppercase().chain(chars).collect::<String>(),
+                None => String::new(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// `screen.read` returns compact text; accept it as a string or in the usual
@@ -1618,5 +1767,305 @@ mod tests {
                     .is_some_and(|e| e.contains("never-touch"))
             );
         }
+    }
+
+    fn says(events: &[Outbound]) -> Vec<String> {
+        events
+            .iter()
+            .filter_map(|event| match event {
+                Outbound::Say { text, .. } if !text.is_empty() => Some(text.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn errors(events: &[Outbound]) -> Vec<ErrorCode> {
+        events
+            .iter()
+            .filter_map(|event| match event {
+                Outbound::Error { code, .. } => Some(*code),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn interrupt_keeps_the_engine_and_its_conversation() {
+        let builds = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = builds.clone();
+        let state = std::sync::Arc::new(std::sync::Mutex::new(RecorderState::default()));
+        let factory_state = state.clone();
+        let mut session = Session::new(move |_, _| {
+            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(Box::new(RecordingEngine::new(factory_state.clone())))
+        });
+        hello(&mut session, &all_tools());
+        session.handle(Inbound::SessionStart);
+        session.handle(Inbound::Config {
+            brain: Some(brain()),
+            settings: Settings::default(),
+        });
+        session.handle(Inbound::UserFinal {
+            text: "tell me a story".into(),
+        });
+        let interrupted = session.handle(Inbound::UserInterrupt);
+        assert_eq!(states(&interrupted), vec![SessionState::Listening]);
+        session.handle(Inbound::UserFinal {
+            text: "what about a shorter one".into(),
+        });
+        assert_eq!(builds.load(std::sync::atomic::Ordering::SeqCst), 1);
+        let recorded = state.lock().expect("lock");
+        assert_eq!(recorded.turns.len(), 2);
+        assert!(recorded.cancels >= 1);
+    }
+
+    #[test]
+    fn interrupt_drops_an_unanswered_confirm_and_ignores_its_late_answer() {
+        let mut session = Session::new(scripted_with(vec![
+            EngineEvent::ToolCall(ToolCall {
+                id: "c-call".into(),
+                name: "ui.drag".into(),
+                args: json!({"from": {"x": 1, "y": 1}, "to": {"x": 5, "y": 5}}),
+            }),
+            EngineEvent::Finished,
+        ]));
+        hello(&mut session, &all_tools());
+        session.handle(Inbound::SessionStart);
+        session.handle(Inbound::Config {
+            brain: Some(brain()),
+            settings: Settings::default(),
+        });
+        let asked = session.handle(Inbound::UserFinal {
+            text: "drag that over".into(),
+        });
+        let confirm_id = asked
+            .iter()
+            .find_map(|event| match event {
+                Outbound::Confirm { id, .. } => Some(id.clone()),
+                _ => None,
+            })
+            .expect("confirm");
+        let interrupted = session.handle(Inbound::UserInterrupt);
+        assert_eq!(states(&interrupted), vec![SessionState::Listening]);
+        let late = session.handle(Inbound::ConfirmResult {
+            id: confirm_id,
+            allow: true,
+        });
+        assert!(late.is_empty(), "{late:?}");
+        assert!(tool_calls(&late).is_empty());
+    }
+
+    #[test]
+    fn a_late_result_from_a_replaced_turn_is_ignored_quietly() {
+        let mut session = started();
+        hello(&mut session, &all_tools());
+        let first = session.handle(Inbound::UserFinal {
+            text: "open Safari".into(),
+        });
+        let (old_id, _, _) = tool_calls(&first).remove(0);
+        session.handle(Inbound::UserFinal {
+            text: "open Notes".into(),
+        });
+        let late = session.handle(Inbound::ToolResult {
+            id: old_id,
+            ok: true,
+            output: Value::Null,
+            error: None,
+        });
+        assert!(late.is_empty(), "{late:?}");
+        let unknown = session.handle(Inbound::ToolResult {
+            id: "never-sent".into(),
+            ok: true,
+            output: Value::Null,
+            error: None,
+        });
+        assert_eq!(errors(&unknown), vec![ErrorCode::UnknownTool]);
+    }
+
+    #[test]
+    fn changing_the_brain_mid_turn_ends_the_turn() {
+        let (mut session, _state) = recording_session();
+        let thinking = session.handle(Inbound::UserFinal {
+            text: "what's on my calendar".into(),
+        });
+        assert_eq!(states(&thinking), vec![SessionState::Thinking]);
+        let mut other = brain();
+        other.model = "another-model".into();
+        let changed = session.handle(Inbound::Config {
+            brain: Some(other),
+            settings: Settings::default(),
+        });
+        assert_eq!(states(&changed), vec![SessionState::Listening]);
+    }
+
+    #[test]
+    fn a_failed_instant_call_without_a_brain_says_what_failed() {
+        let mut session = started();
+        hello(&mut session, &all_tools());
+        let events = session.handle(Inbound::UserFinal {
+            text: "open the pod bay doors".into(),
+        });
+        let (id, name, _) = tool_calls(&events).remove(0);
+        assert_eq!(name, "app.open");
+        let failed = session.handle(Inbound::ToolResult {
+            id,
+            ok: false,
+            output: json!({"message": "app not found"}),
+            error: Some("bad_message".into()),
+        });
+        assert_eq!(says(&failed), vec!["I couldn't open the pod bay doors."]);
+        assert_eq!(states(&failed), vec![SessionState::Listening]);
+    }
+
+    #[test]
+    fn a_failed_instant_call_falls_back_to_the_model() {
+        let mut session = Session::new(scripted_with(vec![
+            EngineEvent::ToolCall(ToolCall {
+                id: "m1".into(),
+                name: "url.open".into(),
+                args: json!({"url": "file:///Users/me/Downloads"}),
+            }),
+            EngineEvent::TextDelta("Opened.".into()),
+            EngineEvent::Finished,
+        ]));
+        hello(&mut session, &all_tools());
+        session.handle(Inbound::SessionStart);
+        session.handle(Inbound::Config {
+            brain: Some(brain()),
+            settings: Settings::default(),
+        });
+        let events = session.handle(Inbound::UserFinal {
+            text: "open my downloads folder".into(),
+        });
+        let (id, name, _) = tool_calls(&events).remove(0);
+        assert_eq!(name, "app.open");
+        let failed = session.handle(Inbound::ToolResult {
+            id,
+            ok: false,
+            output: Value::Null,
+            error: Some("bad_message".into()),
+        });
+        assert!(states(&failed).contains(&SessionState::Thinking));
+        let calls = tool_calls(&failed);
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].1, "url.open");
+        assert!(!states(&failed).contains(&SessionState::Listening));
+        let done = session.handle(Inbound::ToolResult {
+            id: calls[0].0.clone(),
+            ok: true,
+            output: Value::Null,
+            error: None,
+        });
+        assert_eq!(says(&done), vec!["Opened."]);
+        assert_eq!(states(&done).last(), Some(&SessionState::Listening));
+    }
+
+    #[test]
+    fn a_missing_permission_is_named_once_and_raised_to_the_shell() {
+        let mut session = Session::new(scripted_with(vec![
+            EngineEvent::ToolCall(ToolCall {
+                id: "r1".into(),
+                name: "screen.read".into(),
+                args: json!({}),
+            }),
+            EngineEvent::ToolCall(ToolCall {
+                id: "r2".into(),
+                name: "screen.read".into(),
+                args: json!({}),
+            }),
+            EngineEvent::Finished,
+        ]));
+        hello(&mut session, &all_tools());
+        session.handle(Inbound::SessionStart);
+        session.handle(Inbound::Config {
+            brain: Some(brain()),
+            settings: Settings::default(),
+        });
+        session.handle(Inbound::UserFinal {
+            text: "what's on screen".into(),
+        });
+        let first = session.handle(Inbound::ToolResult {
+            id: "r1".into(),
+            ok: false,
+            output: json!({"permission": "screen_recording"}),
+            error: Some("permission_missing".into()),
+        });
+        assert_eq!(
+            says(&first),
+            vec!["Flash needs the Screen Recording permission for that."]
+        );
+        assert_eq!(errors(&first), vec![ErrorCode::PermissionMissing]);
+        let second = session.handle(Inbound::ToolResult {
+            id: "r2".into(),
+            ok: false,
+            output: json!({"permission": "screen_recording"}),
+            error: Some("permission_missing".into()),
+        });
+        assert!(says(&second).is_empty(), "{second:?}");
+        assert_eq!(errors(&second), vec![ErrorCode::PermissionMissing]);
+    }
+
+    #[test]
+    fn an_os_block_asks_the_user_to_do_the_step() {
+        let mut session = started();
+        hello(&mut session, &all_tools());
+        let events = session.handle(Inbound::UserFinal {
+            text: "open Safari".into(),
+        });
+        let (id, _, _) = tool_calls(&events).remove(0);
+        let blocked = session.handle(Inbound::ToolResult {
+            id,
+            ok: false,
+            output: Value::Null,
+            error: Some("blocked_by_os".into()),
+        });
+        assert_eq!(errors(&blocked), vec![ErrorCode::BlockedByOs]);
+        assert_eq!(says(&blocked).len(), 1);
+        assert!(says(&blocked)[0].contains("do it yourself"));
+    }
+
+    #[test]
+    fn a_runaway_tool_loop_is_stopped() {
+        let mut script: Vec<EngineEvent> = (0..MAX_CALLS_PER_TURN + 5)
+            .map(|n| {
+                EngineEvent::ToolCall(ToolCall {
+                    id: format!("w{n}"),
+                    name: "wait".into(),
+                    args: json!({"ms": 1}),
+                })
+            })
+            .collect();
+        script.push(EngineEvent::Finished);
+        let mut session = Session::new(scripted_with(script));
+        hello(&mut session, &all_tools());
+        session.handle(Inbound::SessionStart);
+        session.handle(Inbound::Config {
+            brain: Some(brain()),
+            settings: Settings::default(),
+        });
+        let mut events = session.handle(Inbound::UserFinal {
+            text: "wait a lot".into(),
+        });
+        let mut calls = 0;
+        while let Some((id, _, _)) = tool_calls(&events).pop() {
+            calls += 1;
+            assert!(calls <= MAX_CALLS_PER_TURN, "too many calls ran");
+            events = session.handle(Inbound::ToolResult {
+                id,
+                ok: true,
+                output: Value::Null,
+                error: None,
+            });
+        }
+        assert_eq!(calls, MAX_CALLS_PER_TURN);
+        assert_eq!(errors(&events), vec![ErrorCode::BrainFailed]);
+        assert_eq!(states(&events).last(), Some(&SessionState::Listening));
+    }
+
+    #[test]
+    fn permission_titles_read_naturally() {
+        assert_eq!(permission_title("accessibility"), "Accessibility");
+        assert_eq!(permission_title("screen_recording"), "Screen Recording");
+        assert_eq!(permission_title("speech recognition"), "Speech Recognition");
     }
 }
