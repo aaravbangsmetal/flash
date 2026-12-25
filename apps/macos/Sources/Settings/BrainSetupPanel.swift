@@ -9,8 +9,11 @@ public struct BrainSetupPanel: View {
     private let model: BrainSetupModel
     @State private var showAllModels: Bool
 
-    public init(model: BrainSetupModel? = nil) {
-        let resolved = model ?? BrainSetupModel()
+    public init(
+        model: BrainSetupModel? = nil,
+        onChange: @escaping @MainActor () -> Void = {}
+    ) {
+        let resolved = model ?? BrainSetupModel(onChange: onChange)
         self.model = resolved
         _showAllModels = State(initialValue: !resolved.models.isEmpty)
     }

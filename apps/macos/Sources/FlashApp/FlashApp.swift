@@ -36,7 +36,11 @@ struct FlashApp: App {
 
         OnboardingScene(
             permissionsStep: { PermissionsPanel() },
-            brainStep: { BrainSetupPanel() }
+            brainStep: {
+                BrainSetupPanel {
+                    coordinator.configChanged()
+                }
+            }
         )
     }
 }
