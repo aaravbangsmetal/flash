@@ -1,0 +1,55 @@
+// swift-tools-version: 6.0
+import Foundation
+import PackageDescription
+
+let packageDirectory = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+let repositoryRoot = packageDirectory.deletingLastPathComponent().deletingLastPathComponent()
+// scripts/package points this at target/universal-apple-darwin/release; a plain
+// `swift build` uses the debug static library.
+let coreLibraryDirectory = ProcessInfo.processInfo.environment["FLASH_CORE_LIB_DIR"]
+    ?? repositoryRoot.appendingPathComponent("target/debug").path
+
+let package = Package(
+    name: "Flash",
+    platforms: [.macOS("26.0")],
+    products: [
+        .executable(name: "FlashApp", targets: ["FlashApp"]),
+        .executable(name: "flash-app-test", targets: ["FlashAppTest"]),
+    ],
+    targets: [
+        .target(
+            name: "CFlashCore",
+            path: "Sources/CFlashCore",
+            publicHeadersPath: "include",
+            linkerSettings: [
+                .unsafeFlags(["-L", coreLibraryDirectory]),
+                .linkedLibrary("flash_core"),
+            ]
+        ),
+        .target(name: "Shared"),
+        .target(name: "Design", dependencies: ["Shared"]),
+        .target(name: "CoreBridge", dependencies: ["CFlashCore", "Shared"]),
+        .target(name: "Notch", dependencies: ["Shared", "Design"]),
+        .target(name: "Overlay", dependencies: ["Shared", "Design"]),
+        .target(name: "Session", dependencies: ["Shared"]),
+        .target(name: "Voice", dependencies: ["Shared"]),
+        .target(name: "Tools", dependencies: ["Shared"]),
+        .target(name: "Settings", dependencies: ["Shared", "Design"]),
+        .target(name: "Onboarding", dependencies: ["Shared", "Design"]),
+        .executableTarget(
+            name: "FlashApp",
+            dependencies: [
+                "Shared", "Design", "CoreBridge",
+                "Notch", "Overlay", "Session", "Voice", "Tools", "Settings", "Onboarding",
+            ]
+        ),
+        .executableTarget(
+            name: "FlashAppTest",
+            dependencies: [
+                "Shared", "Design", "CoreBridge",
+                "Notch", "Overlay", "Session", "Voice", "Tools", "Settings", "Onboarding",
+            ]
+        ),
+    ],
+    swiftLanguageModes: [.v6]
+)

@@ -1,0 +1,5 @@
+module CFlashCore {
+    header "flash_core_shim.h"
+    link "flash_core"
+    export *
+}

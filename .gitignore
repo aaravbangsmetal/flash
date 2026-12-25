@@ -1,6 +1,8 @@
 /target/
 /app/.build/
 /app/.swiftpm/
+/apps/macos/.build/
+/apps/macos/.swiftpm/
 /dist/
 .DS_Store
 *.xcuserstate
