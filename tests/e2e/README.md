@@ -155,5 +155,12 @@ without a mic, a key, a network or live input.
 step failed while the turn still ends with the answer.
 `integration.element-point` runs `screen.read` on a fixture Accessibility tree,
 then `cursor.point` through the real overlay presenter, which covers the
-"point at a button" task's app-side path. Run these before the live run so a
-failure there can't be blamed on the Mac.
+"point at a button" task's app-side path.
+`integration.runbook` runs all three tasks above plus "open Notes and write
+hello" in one session, against the core's `runbook` script
+(`FLASH_CORE_SCRIPTED=runbook`, debug builds only). The app's real tools run
+`screen.read` on a fixture tree, `ui.type` into a recording input poster and
+`cursor.point` into the real overlay presenter; only `app.open` and
+`ui.set_value` are fakes. It checks each turn's event order, the arguments,
+the typed text, where the cursor lands, and that the session ends idle.
+Run these before the live run so a failure there can't be blamed on the Mac.
