@@ -68,6 +68,9 @@ public final class VoiceController: NSObject, InterruptibleVoiceIO {
     private var activity = SpeechActivityDetector()
     private var bargeIn = BargeInDetector()
     private var lastAudioTime: TimeInterval = 0
+    /// The loudest 20 ms window of the current turn, logged in dBFS when the
+    /// turn ends so the pause and barge-in thresholds can be tuned from a run.
+    private var turnPeak: Float = 0
 
     // Levels
     private var userTimeline = VoiceLevelTimeline()
@@ -559,6 +562,7 @@ public final class VoiceController: NSObject, InterruptibleVoiceIO {
         activity.reset()
         bargeIn.reset()
         userTimeline.reset()
+        turnPeak = 0
         lastAudioTime = 0
         speechDidChange()
     }
@@ -633,7 +637,7 @@ public final class VoiceController: NSObject, InterruptibleVoiceIO {
         // A final result that arrives after the pause already ended the turn
         // still becomes the user's turn instead of being stranded as a partial.
         if accepted, isFinal, !activity.hasSpeech, !transcript.combined.isEmpty {
-            finishUserTurn(at: lastAudioTime)
+            finishUserTurn(at: lastAudioTime, reason: "final")
         }
     }
 
@@ -644,6 +648,7 @@ public final class VoiceController: NSObject, InterruptibleVoiceIO {
     ) {
         guard isListening else { return }
         userTimeline.push(levels.map(VoiceLevelMeter.level(rms:)))
+        turnPeak = max(turnPeak, levels.max() ?? 0)
         lastAudioTime = max(lastAudioTime, audioTime)
         let interrupting = SettingsKeys.interrupting.read()
         let startTime = audioTime - Double(levels.count) * frameDuration
@@ -659,17 +664,21 @@ public final class VoiceController: NSObject, InterruptibleVoiceIO {
             if let event = activity.process(level: level, frameDuration: frameDuration) {
                 switch event {
                 case .speechStarted:
-                    break
+                    FlashLog.voice.debug("speech started")
                 case .turnEnded:
-                    finishUserTurn(at: time)
+                    finishUserTurn(at: time, reason: "pause")
                 }
             }
         }
     }
 
-    private func finishUserTurn(at time: TimeInterval) {
+    private func finishUserTurn(at time: TimeInterval, reason: StaticString) {
         if let text = transcript.finishTurn(at: time) {
-            FlashLog.voice.info("turn ended")
+            let peak = Int(VoiceLevelMeter.dbfs(rms: Double(turnPeak)).rounded())
+            FlashLog.voice.info(
+                "turn ended by=\(String(describing: reason), privacy: .public) peak_dbfs=\(peak, privacy: .public)"
+            )
+            turnPeak = 0
             onFinal?(text)
         }
         if let analyzer {

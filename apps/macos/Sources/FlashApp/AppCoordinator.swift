@@ -371,7 +371,8 @@ public final class AppCoordinator {
         case .hello(let protocolVersion, let version):
             if protocolVersion == CoreProtocol.version, !version.isEmpty {
                 coreVersion = version
-            } else {
+            }
+            if protocolVersion != CoreProtocol.version {
                 FlashLog.core.error(
                     "core hello code=protocol_mismatch protocol=\(protocolVersion, privacy: .public)"
                 )
