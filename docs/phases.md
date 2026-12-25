@@ -79,7 +79,7 @@ After this phase, Flash works end to end on a Mac: you tap ⌃⌥, ask, and it d
     - The safety gate asks before every category in [behaviour › asking first](behaviour.md#asking-first).
     - Model lists are fetched from the provider.
     - Tests use recorded fixture streams, with no network.
-- [ ] **P1.6 Settings and onboarding**
+- [x] **P1.6 Settings and onboarding**
   - **Owns:** `apps/macos/Sources/Settings/`, `apps/macos/Sources/Onboarding/`
   - **Done when:**
     - Every section in [design › settings](design.md#settings) exists, using native controls.

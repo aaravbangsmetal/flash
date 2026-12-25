@@ -117,3 +117,12 @@ Format: **context**, **decision**, **consequences**.
   - The same core builds on macOS, Linux and Windows with rustls and no system TLS library.
   - The keys still live only in memory; requests carry them in headers and `Debug` redacts them.
   - Compile time and binary size grow with the TLS stack, and the Mac app links it through the static library.
+
+## D14. Settings lists models directly from the provider
+
+- **Context:** P1.6's Test connection needs the provider's model list. P1.5's core now has `engine::models` and provider clients, but the protocol, `include/flash_core.h` and the C ABI expose no model-list message, and protocol changes must land in a separate PR first (AGENTS.md rule 3).
+- **Decision:** For now, Settings › Brains asks the selected provider's model endpoint directly with `URLSession` (OpenAI-compatible `/models`, Anthropic `/v1/models`, Gemini `/v1beta/models` with its key in `x-goog-api-key`). The key goes only to that provider, is never logged, and never appears in a URL; requests over plain HTTP are allowed only for localhost. The request builder and response parsers are pure and tested on recorded fixtures.
+- **Consequences:**
+  - Test connection works now, without changing the protocol or C ABI.
+  - During a connection test the key passes through the app's Settings code instead of only the core. It is still stored only in the Keychain and never sent anywhere except that provider.
+  - A follow-up protocol PR should expose the core's model list, after which the app-side probe and this decision can be deleted.

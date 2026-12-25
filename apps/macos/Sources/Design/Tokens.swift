@@ -112,4 +112,41 @@ public enum Tokens {
         /// 24 pt: gap between sections.
         public static let xl: CGFloat = 24
     }
+
+    public enum Layout {
+        /// Liquid Glass card corners: 16 pt, matching the notch card and macOS
+        /// popovers.
+        public static let cardRadius: CGFloat = 16
+    }
+
+    public enum Settings {
+        /// Smallest usable Settings window: room for the sidebar and a grouped
+        /// form at the system's default Settings size.
+        public static let windowMinWidth: CGFloat = 720
+        public static let windowMinHeight: CGFloat = 520
+        /// Sidebar column: close to System Settings, leaving the form room.
+        public static let sidebarMinWidth: CGFloat = 180
+        public static let sidebarIdealWidth: CGFloat = 200
+        public static let sidebarMaxWidth: CGFloat = 220
+    }
+
+    public enum Onboarding {
+        /// First-launch window: fixed so the four steps never resize or jump.
+        public static let windowWidth: CGFloat = 640
+        public static let windowHeight: CGFloat = 560
+        /// Step progress indicator width.
+        public static let progressWidth: CGFloat = 160
+    }
+
+    public enum Permissions {
+        /// How often a visible permission row re-checks its system status.
+        public static let pollInterval: TimeInterval = 0.5
+    }
+
+    public enum Brains {
+        /// Upper bound for a Test connection request.
+        public static let testTimeout: TimeInterval = 20
+        /// Scrollable model list ceiling so long provider lists stay compact.
+        public static let modelListHeight: CGFloat = 132
+    }
 }
