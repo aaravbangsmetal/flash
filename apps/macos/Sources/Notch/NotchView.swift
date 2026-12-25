@@ -21,30 +21,60 @@ public extension EnvironmentValues {
     }
 }
 
+/// One frozen moment of a transition, for the frame-strip captures. The
+/// shape is `progress` of the way between `other` and its natural size
+/// (toward it when `entering`, away from it otherwise), and the band and card
+/// content are at the given reveal phases.
+public struct NotchMotionSample: Equatable, Sendable {
+    public let other: CGSize
+    public let progress: Double
+    public let entering: Bool
+    public let bandPhase: Double
+    public let bodyPhase: Double
+
+    public init(other: CGSize, progress: Double, entering: Bool, bandPhase: Double, bodyPhase: Double) {
+        self.other = other
+        self.progress = progress
+        self.entering = entering
+        self.bandPhase = bandPhase
+        self.bodyPhase = bodyPhase
+    }
+}
+
 /// Observes the model and drives the notch view. The panel hosts this.
 @MainActor
 struct NotchRootView: View {
     let model: NotchModel
     let metrics: NotchDisplayMetrics
 
+    /// The panel is created on the first state other than idle. Its first
+    /// frame shows the closed notch, so even the first open grows out of it.
+    @State private var appeared = false
+
     var body: some View {
         NotchView(
             metrics: metrics,
-            presentation: model.presentation,
+            presentation: appeared ? model.presentation : .idle,
             steps: model.steps,
             answer: model.answer,
             request: model.request,
-            route: model.route,
-            voiceLevel: model.voiceLevel,
+            levels: model.levelHistory,
             onStop: { model.requestStop() },
             onConfirm: { allow in model.resolveConfirm(allow: allow) },
             onFrameChange: { rect in model.surfaceFrame = rect }
         )
+        .onAppear { appeared = true }
     }
 }
 
 /// Every state in docs/design.md › The notch, for a given display geometry.
 /// Pure SwiftUI, so `--render` can capture each state offscreen.
+///
+/// One persistent shape grows out of the hardware notch. Its size comes from
+/// a layout that measures the current content in the same pass, so a state
+/// change and the size it needs animate in one spring. The band row (state
+/// indicator and level bars beside the notch) stays put while the card body
+/// below it blurs in and out.
 @MainActor
 public struct NotchView: View {
     public let metrics: NotchDisplayMetrics
@@ -52,8 +82,7 @@ public struct NotchView: View {
     public let steps: [NotchStep]
     public let answer: String
     public let request: String
-    public let route: String
-    public let voiceLevel: Double?
+    public let levels: LevelHistory
     public let onStop: () -> Void
     public let onConfirm: (Bool) -> Void
     public let onFrameChange: ((CGRect) -> Void)?
@@ -64,9 +93,16 @@ public struct NotchView: View {
     @Environment(\.accessibilityReduceTransparency) private var systemReduceTransparency
     @Environment(\.notchPreviewMaterial) private var previewMaterial
 
+    /// The mode the shape last settled toward, so a move can tell opening
+    /// from closing and pick its spring.
+    @State private var settledMode: NotchSurfaceMode = .closed
+    @State private var hovering = false
+    @State private var pressing = false
+
     private let contrastOverride: ColorSchemeContrast?
     private let reduceMotionOverride: Bool?
     private let reduceTransparencyOverride: Bool?
+    private let sample: NotchMotionSample?
 
     public init(
         metrics: NotchDisplayMetrics,
@@ -74,28 +110,28 @@ public struct NotchView: View {
         steps: [NotchStep] = [],
         answer: String = "",
         request: String = "",
-        route: String = "",
-        voiceLevel: Double? = nil,
+        levels: LevelHistory = .silent,
         onStop: @escaping () -> Void = {},
         onConfirm: @escaping (Bool) -> Void = { _ in },
         onFrameChange: ((CGRect) -> Void)? = nil,
         contrastOverride: ColorSchemeContrast? = nil,
         reduceMotionOverride: Bool? = nil,
-        reduceTransparencyOverride: Bool? = nil
+        reduceTransparencyOverride: Bool? = nil,
+        sample: NotchMotionSample? = nil
     ) {
         self.metrics = metrics
         self.presentation = presentation
         self.steps = steps
         self.answer = answer
         self.request = request
-        self.route = route
-        self.voiceLevel = voiceLevel
+        self.levels = levels
         self.onStop = onStop
         self.onConfirm = onConfirm
         self.onFrameChange = onFrameChange
         self.contrastOverride = contrastOverride
         self.reduceMotionOverride = reduceMotionOverride
         self.reduceTransparencyOverride = reduceTransparencyOverride
+        self.sample = sample
     }
 
     private var contrast: ColorSchemeContrast {
@@ -110,65 +146,93 @@ public struct NotchView: View {
         reduceTransparencyOverride ?? systemReduceTransparency
     }
 
+    private var plan: NotchSurfacePlan {
+        NotchSurfacePlan(presentation: presentation, request: request, steps: steps, answer: answer)
+    }
+
+    /// The pill has no closed shape; it hides instead.
+    private var isVisible: Bool {
+        plan.mode != .closed || metrics.hasNotch
+    }
+
     public var body: some View {
+        let plan = plan
         ZStack(alignment: .top) {
-            if let key = surfaceKey {
-                surface(for: key)
+            if isVisible {
+                surface(plan: plan)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .coordinateSpace(.named(NotchCoordinateSpace.root))
         .environment(\.colorScheme, metrics.hasNotch ? .dark : inheritedColorScheme)
-        .animation(morphAnimation, value: presentation)
-        .animation(morphAnimation, value: steps)
-        .animation(morphAnimation, value: answer)
-        .animation(morphAnimation, value: request)
-        .animation(morphAnimation, value: route)
-        .animation(morphAnimation, value: metrics)
+        // The inner animation wins when both change, so a state change that
+        // opens or closes the shape uses its spring, not the resize spring.
+        .animation(
+            NotchMotion.animation(from: settledMode, to: plan.mode, reduceMotion: reduceMotion),
+            value: MotionKey(mode: plan.mode, presentation: presentation, metrics: metrics)
+        )
+        .animation(
+            NotchMotion.animation(from: plan.mode, to: plan.mode, reduceMotion: reduceMotion),
+            value: ContentKey(steps: steps, answer: answer, request: request)
+        )
+        .onChange(of: plan.mode, initial: true) { _, mode in
+            settledMode = mode
+            if !plan.isInteractive {
+                hovering = false
+                pressing = false
+            }
+        }
     }
 
     // MARK: Surface
-
-    /// Which content the one shape holds. Idle on a notched display is the
-    /// closed shape, exactly the hardware notch; the pill hides instead.
-    private var surfaceKey: NotchSurfaceKey? {
-        switch presentation {
-        case .idle:
-            return metrics.hasNotch ? .closed : nil
-        case .listening:
-            return .listening
-        case .thinking:
-            return .thinking
-        case .acting:
-            return .acting
-        case .speaking:
-            return .speaking
-        case .confirm:
-            return .confirm
-        }
-    }
 
     private var shapeStyle: NotchShape.Style {
         metrics.hasNotch ? .notched : .pill
     }
 
-    /// One shape for every state. Its frame follows whichever content is
-    /// current and its fillet and corner radii are animatable, so opening,
-    /// growing into a card and closing are a single spring morph. Content
-    /// fades in after the shape leads and fades out quickly before it closes.
+    private var shape: NotchShape {
+        NotchShape(style: shapeStyle, base: metrics.baseSize)
+    }
+
+    /// The pointer feedback on an open, interactive card: the black surface
+    /// swells slightly under the pointer and eases back while pressed.
+    private var grow: CGFloat {
+        guard sample == nil, plan.isInteractive, !reduceMotion else { return 0 }
+        if pressing { return Tokens.Notch.pressGrow }
+        return hovering ? Tokens.Notch.hoverGrow : 0
+    }
+
     @ViewBuilder
-    private func surface(for key: NotchSurfaceKey) -> some View {
-        let radii = metrics.surfaceRadii(for: presentation)
-        let shape = NotchShape(style: shapeStyle, earRadius: radii.ear, cornerRadius: radii.corner)
-        let body = SurfaceStack(current: key) {
-            stateContent(for: key)
-                .layoutValue(key: NotchSurfaceKeyValue.self, value: key)
-                .id(key)
-                .transition(contentTransition)
+    private func surface(plan: NotchSurfacePlan) -> some View {
+        let layout = NotchSurfaceLayout(
+            mode: plan.mode,
+            closedSize: metrics.closedSize ?? .zero,
+            compactSize: metrics.compactSize,
+            cardWidth: metrics.cardWidth,
+            maxHeight: metrics.cardMaxHeight,
+            bandHeight: metrics.bandHeight,
+            sample: sample
+        )
+        let body = layout {
+            if plan.mode != .closed {
+                band(plan: plan)
+                    .modifier(NotchContentReveal(phase: sample?.bandPhase ?? 1))
+                    .layoutValue(key: NotchSurfaceRole.self, value: .band)
+                    .transition(NotchMotion.contentTransition(reduceMotion: reduceMotion))
+            }
+            if plan.mode == .expanded, let section = plan.section {
+                cardBody(section: section)
+                    .modifier(NotchContentReveal(phase: sample?.bodyPhase ?? 1))
+                    .layoutValue(key: NotchSurfaceRole.self, value: .body)
+                    .transition(NotchMotion.contentTransition(reduceMotion: reduceMotion))
+            }
         }
         .clipShape(shape)
         .background(alignment: .top) {
-            surfaceBackground(shape)
+            surfaceBackground
+                .padding(.horizontal, -grow)
+                .padding(.bottom, -grow)
+                .animation(.spring(NotchMotion.openSpring), value: grow)
         }
         .overlay {
             if metrics.surface == .pill, contrast == .increased || reduceTransparency {
@@ -180,12 +244,22 @@ public struct NotchView: View {
         } action: { rect in
             onFrameChange?(rect)
         }
+        .onHover { inside in
+            hovering = inside && plan.isInteractive
+        }
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 0)
+                .onChanged { _ in pressing = plan.isInteractive }
+                .onEnded { _ in pressing = false }
+        )
+        .accessibilityElement(children: .contain)
 
         if reduceMotion {
-            // Reduce Motion: states cross-fade in place instead of morphing.
+            // Reduce Motion: each mode is its own surface that cross-fades in
+            // place, so nothing springs or grows.
             body
-                .id(key)
-                .transition(.opacity.animation(.easeInOut(duration: Tokens.Notch.contentFade)))
+                .id(plan.mode)
+                .transition(.opacity.animation(.easeInOut(duration: Tokens.Notch.crossFade)))
         } else {
             body
                 .transition(
@@ -195,7 +269,7 @@ public struct NotchView: View {
     }
 
     @ViewBuilder
-    private func surfaceBackground(_ shape: NotchShape) -> some View {
+    private var surfaceBackground: some View {
         switch metrics.surface {
         case .notch:
             // Pure black so the shape is the hardware notch, not a copy of it.
@@ -213,169 +287,158 @@ public struct NotchView: View {
         }
     }
 
-    @ViewBuilder
-    private func stateContent(for key: NotchSurfaceKey) -> some View {
-        switch key {
-        case .closed:
-            let size = metrics.closedSize ?? .zero
-            Color.clear
-                .frame(width: size.width, height: size.height)
-                .accessibilityHidden(true)
-        case .listening:
-            listeningContent
-                .frame(width: metrics.restSize.width, height: metrics.restSize.height)
-        case .thinking:
-            thinkingContent
-                .frame(width: metrics.restSize.width, height: metrics.restSize.height)
-        case .acting:
-            cardBody { actingContent }
-                .frame(width: metrics.cardWidth)
-        case .speaking:
-            cardBody { speakingContent }
-                .frame(width: metrics.cardWidth)
-        case .confirm:
-            if case .confirm(let confirm) = presentation {
-                cardBody {
-                    ConfirmContent(confirm: confirm, secondary: secondaryColor, onConfirm: onConfirm)
-                }
-                .frame(width: metrics.cardWidth)
-            }
-        }
-    }
+    // MARK: Band
 
-    // MARK: Listening and thinking
-
+    /// The row beside the hardware notch: the state indicator on the left
+    /// shoulder and the level bars or progress on the right. It keeps the
+    /// same place in the compact and the open shape, so it never jumps.
     @ViewBuilder
-    private var listeningContent: some View {
-        if let cutout = metrics.cutout {
-            HStack(spacing: 0) {
-                glyph.frame(width: Tokens.Notch.earWidth)
-                Color.clear
-                    .frame(width: cutout.width)
-                    .accessibilityHidden(true)
-                VoiceLevelView(level: voiceLevel, reduceMotion: reduceMotion)
-                    .frame(width: Tokens.Notch.earWidth)
-            }
-            .padding(.horizontal, metrics.contentInset)
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel("Flash is listening")
-        } else {
-            HStack(spacing: Tokens.Spacing.s) {
-                glyph
-                Spacer(minLength: Tokens.Spacing.s)
-                VoiceLevelView(level: voiceLevel, reduceMotion: reduceMotion)
-            }
-            .padding(.horizontal, Tokens.Spacing.m)
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel("Flash is listening")
-        }
-    }
-
-    @ViewBuilder
-    private var thinkingContent: some View {
+    private func band(plan: NotchSurfacePlan) -> some View {
         Group {
             if let cutout = metrics.cutout {
                 HStack(spacing: 0) {
-                    pulsingGlyph.frame(width: Tokens.Notch.earWidth)
+                    indicator(plan.indicator)
+                        .frame(width: metrics.slotWidth)
                     Color.clear
                         .frame(width: cutout.width)
                         .accessibilityHidden(true)
-                    Color.clear
-                        .frame(width: Tokens.Notch.earWidth)
-                        .accessibilityHidden(true)
+                    accessory(plan.accessory)
+                        .frame(width: metrics.slotWidth)
                 }
-                .padding(.horizontal, metrics.contentInset)
+                .frame(width: metrics.compactSize.width, height: cutout.height)
             } else {
+                // No hardware to stay beside: the pill's row spans the shape,
+                // so open, the indicator lines up with the card's text and
+                // moves with the edge as the pill grows.
+                let open = plan.mode == .expanded
                 HStack(spacing: Tokens.Spacing.s) {
-                    pulsingGlyph
-                    Spacer(minLength: 0)
+                    indicator(plan.indicator)
+                    Spacer(minLength: Tokens.Spacing.s)
+                    accessory(plan.accessory)
                 }
-                .padding(.horizontal, Tokens.Spacing.m)
+                .padding(.horizontal, open ? metrics.cardHorizontalPadding : Tokens.Spacing.m)
+                .frame(width: open ? metrics.cardWidth : metrics.compactSize.width, height: metrics.bandHeight)
             }
-        }
-        .overlay(alignment: .bottom) {
-            ShimmerEdge(
-                inset: metrics.contentInset + metrics.surfaceRadii(for: .thinking).corner,
-                reduceMotion: reduceMotion
-            )
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Flash is thinking")
+        .accessibilityLabel(plan.indicator?.accessibilityLabel ?? "Flash is asking")
     }
 
-    // MARK: Cards
-
-    private func cardBody<Content: View>(@ViewBuilder content: () -> Content) -> some View {
-        VStack(spacing: 0) {
-            if metrics.notchBandHeight > 0 {
-                Color.clear
-                    .frame(height: metrics.notchBandHeight)
-                    .accessibilityHidden(true)
-            }
-            CappedHeightLayout(maximum: metrics.maxContentHeight) {
-                ViewThatFits(in: .vertical) {
-                    content()
-                    ScrollView(.vertical) {
-                        content()
-                    }
-                    .scrollIndicators(.automatic)
-                }
-            }
-            .padding(.horizontal, metrics.cardHorizontalPadding)
-            .padding(.top, metrics.cardTopPadding)
-            .padding(.bottom, metrics.cardBottomPadding)
+    @ViewBuilder
+    private func indicator(_ indicator: NotchIndicator?) -> some View {
+        if let indicator {
+            Image(systemName: indicator.symbol)
+                .font(.subheadline)
+                .fontWeight(.semibold)
+                .foregroundStyle(.primary)
+                .contentTransition(.symbolEffect(.replace))
+                .symbolEffect(.pulse, isActive: indicator == .thinking && !reduceMotion && sample == nil)
+                .accessibilityHidden(true)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private var actingContent: some View {
+    @ViewBuilder
+    private func accessory(_ accessory: NotchAccessory) -> some View {
+        switch accessory {
+        case .none:
+            EmptyView()
+        case .levels:
+            LevelBarsView(levels: levels, reduceMotion: reduceMotion)
+        case .progress:
+            ActivityIndicator(active: !reduceMotion && sample == nil)
+                .font(.subheadline)
+                .foregroundStyle(secondaryColor)
+        }
+    }
+
+    // MARK: Card
+
+    private func cardBody(section: NotchCardSection) -> some View {
+        CappedHeightLayout(maximum: metrics.maxContentHeight) {
+            ViewThatFits(in: .vertical) {
+                cardContent(section: section)
+                ScrollView(.vertical) {
+                    cardContent(section: section)
+                }
+                .scrollIndicators(.automatic)
+            }
+        }
+        .padding(.horizontal, metrics.cardHorizontalPadding)
+        .padding(.top, metrics.cardTopPadding)
+        .padding(.bottom, metrics.cardBottomPadding)
+        .frame(width: metrics.cardWidth, alignment: .topLeading)
+    }
+
+    /// The request stays put on top while the section below cross-fades in
+    /// place, so moving from your words to steps to the answer never jumps.
+    private func cardContent(section: NotchCardSection) -> some View {
         VStack(alignment: .leading, spacing: Tokens.Spacing.m) {
-            header
-            stepsList
-            HStack(alignment: .center, spacing: Tokens.Spacing.s) {
-                if !route.isEmpty {
-                    Label(route, systemImage: "cpu")
-                        .font(.caption)
-                        .foregroundStyle(secondaryColor)
-                        .labelStyle(.titleAndIcon)
-                        .lineLimit(1)
-                }
-                Spacer(minLength: 0)
-                Button {
-                    onStop()
-                } label: {
-                    Label("Stop", systemImage: "stop.fill")
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .help("Stop (Esc Esc)")
+            if section != .confirm {
+                header(section: section)
             }
+            ZStack(alignment: .topLeading) {
+                sectionContent(section)
+                    .id(section)
+                    .transition(NotchMotion.crossFade)
+            }
+            .frame(maxWidth: .infinity, alignment: .topLeading)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private var speakingContent: some View {
-        VStack(alignment: .leading, spacing: Tokens.Spacing.s) {
-            HStack(alignment: .center, spacing: Tokens.Spacing.s) {
-                glyph
-                if !request.isEmpty {
-                    Text(request)
-                        .font(.callout)
-                        .foregroundStyle(secondaryColor)
-                        .lineLimit(1)
+    @ViewBuilder
+    private func header(section: NotchCardSection) -> some View {
+        let showsStop = section == .steps || section == .answer
+        let title = request.isEmpty ? placeholderTitle(for: section) : request
+        if !title.isEmpty || showsStop {
+            HStack(alignment: .firstTextBaseline, spacing: Tokens.Spacing.s) {
+                Text(title)
+                    .font(.headline)
+                    .foregroundStyle(.primary)
+                    .lineLimit(3)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                if showsStop {
+                    stopButton
                 }
-                Spacer(minLength: Tokens.Spacing.s)
-                VoiceLevelView(level: voiceLevel, reduceMotion: reduceMotion)
             }
-            if answer.isEmpty {
-                HStack(spacing: Tokens.Spacing.s) {
-                    ProgressView()
-                        .controlSize(.small)
-                    Text("Answering")
-                        .font(.callout)
-                        .foregroundStyle(secondaryColor)
-                }
-            } else {
+        }
+    }
+
+    private func placeholderTitle(for section: NotchCardSection) -> String {
+        switch section {
+        case .steps:
+            return "Working on it"
+        case .request, .answer, .confirm:
+            return ""
+        }
+    }
+
+    /// Esc Esc stops from the keyboard; this is the pointer and VoiceOver
+    /// way to do the same, so it stays, reduced to one quiet control.
+    private var stopButton: some View {
+        Button {
+            onStop()
+        } label: {
+            Label("Stop", systemImage: "stop.fill")
+                .labelStyle(.iconOnly)
+        }
+        .buttonStyle(.bordered)
+        .buttonBorderShape(.circle)
+        .controlSize(.small)
+        .help("Stop (Esc Esc)")
+        .accessibilityLabel("Stop")
+    }
+
+    @ViewBuilder
+    private func sectionContent(_ section: NotchCardSection) -> some View {
+        switch section {
+        case .request:
+            EmptyView()
+        case .steps:
+            stepsList
+        case .answer:
+            if !answer.isEmpty {
                 Text(answer)
                     .font(.body)
                     .foregroundStyle(.primary)
@@ -384,51 +447,24 @@ public struct NotchView: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
+        case .confirm:
+            if case .confirm(let confirm) = presentation {
+                ConfirmContent(confirm: confirm, secondary: secondaryColor, onConfirm: onConfirm)
+            }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    // MARK: Shared pieces
-
-    private var glyph: some View {
-        Image(systemName: "sparkles")
-            .font(.callout)
-            .fontWeight(.semibold)
-            .symbolRenderingMode(.hierarchical)
-            .foregroundStyle(.primary)
-            .accessibilityHidden(true)
-    }
-
-    private var pulsingGlyph: some View {
-        glyph.symbolEffect(.pulse, isActive: !reduceMotion)
-    }
-
-    private var header: some View {
-        HStack(alignment: .firstTextBaseline, spacing: Tokens.Spacing.s) {
-            glyph
-            Text(request.isEmpty ? "Working on it" : request)
-                .font(.headline)
-                .foregroundStyle(.primary)
-                .lineLimit(2)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     @ViewBuilder
     private var stepsList: some View {
-        if steps.isEmpty {
-            HStack(spacing: Tokens.Spacing.s) {
-                ProgressView()
-                    .controlSize(.small)
-                Text("Working")
-                    .font(.callout)
-                    .foregroundStyle(secondaryColor)
-            }
-        } else {
+        if !steps.isEmpty {
             VStack(alignment: .leading, spacing: Tokens.Spacing.s) {
                 ForEach(steps) { step in
-                    StepRow(step: step, secondary: secondaryColor, reduceMotion: reduceMotion)
+                    StepRow(
+                        step: step,
+                        secondary: secondaryColor,
+                        animated: !reduceMotion && sample == nil
+                    )
+                    .transition(NotchMotion.crossFade)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -438,71 +474,95 @@ public struct NotchView: View {
     private var secondaryColor: Color {
         contrast == .increased ? .primary : .secondary
     }
+}
 
-    /// The shape's spring. Reduce Motion swaps it for the content fade.
-    private var morphAnimation: Animation {
-        reduceMotion
-            ? .easeInOut(duration: Tokens.Notch.contentFade)
-            : .smooth(duration: Tokens.Notch.morphDuration, extraBounce: Tokens.Notch.morphBounce)
-    }
+private struct MotionKey: Equatable {
+    let mode: NotchSurfaceMode
+    let presentation: NotchPresentation
+    let metrics: NotchDisplayMetrics
+}
 
-    /// Content leads out quickly and follows the shape in after a delay.
-    private var contentTransition: AnyTransition {
-        if reduceMotion {
-            return .opacity.animation(.easeInOut(duration: Tokens.Notch.contentFade))
-        }
-        return .asymmetric(
-            insertion: .opacity.animation(
-                .easeOut(duration: Tokens.Notch.contentFade)
-                    .delay(Tokens.Notch.contentDelay)
-            ),
-            removal: .opacity.animation(.easeIn(duration: Tokens.Notch.contentFadeOut))
+private struct ContentKey: Equatable {
+    let steps: [NotchStep]
+    let answer: String
+    let request: String
+}
+
+/// Which part of the surface a child is.
+private enum NotchSurfaceRoleValue: Sendable {
+    case band
+    case body
+}
+
+private struct NotchSurfaceRole: LayoutValueKey {
+    static let defaultValue: NotchSurfaceRoleValue? = nil
+}
+
+/// Sizes the shape to its mode and to the current card content, measured in
+/// the same layout pass, so a change and its new size animate together.
+/// Content that is fading out is still placed but never holds the shape
+/// open, and everything hangs from the top edge, centred under the notch.
+private struct NotchSurfaceLayout: Layout {
+    let mode: NotchSurfaceMode
+    let closedSize: CGSize
+    let compactSize: CGSize
+    let cardWidth: CGFloat
+    let maxHeight: CGFloat
+    let bandHeight: CGFloat
+    let sample: NotchMotionSample?
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let natural = naturalSize(subviews: subviews)
+        guard let sample else { return natural }
+        let from = sample.entering ? sample.other : natural
+        let to = sample.entering ? natural : sample.other
+        let t = CGFloat(sample.progress)
+        return CGSize(
+            width: max(0, from.width + (to.width - from.width) * t),
+            height: max(0, from.height + (to.height - from.height) * t)
         )
     }
-}
 
-/// The content each state puts inside the one notch shape.
-enum NotchSurfaceKey: String, Hashable, Sendable {
-    case closed
-    case listening
-    case thinking
-    case acting
-    case speaking
-    case confirm
-}
-
-private struct NotchSurfaceKeyValue: LayoutValueKey {
-    static let defaultValue: NotchSurfaceKey? = nil
-}
-
-/// Sizes to the current state's content only, so content that is fading out
-/// never holds the shape open, and centres every child under the top edge.
-private struct SurfaceStack: Layout {
-    let current: NotchSurfaceKey
-
-    func sizeThatFits(
-        proposal: ProposedViewSize,
-        subviews: Subviews,
-        cache: inout ()
-    ) -> CGSize {
-        let active = subviews.last { $0[NotchSurfaceKeyValue.self] == current } ?? subviews.last
-        return active?.sizeThatFits(.unspecified) ?? .zero
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        for subview in subviews {
+            switch subview[NotchSurfaceRole.self] {
+            case .body:
+                let size = bodySize(subview)
+                subview.place(
+                    at: CGPoint(x: bounds.midX, y: bounds.minY + bandHeight),
+                    anchor: .top,
+                    proposal: ProposedViewSize(size)
+                )
+            case .band, nil:
+                let size = subview.sizeThatFits(.unspecified)
+                subview.place(
+                    at: CGPoint(x: bounds.midX, y: bounds.minY),
+                    anchor: .top,
+                    proposal: ProposedViewSize(size)
+                )
+            }
+        }
     }
 
-    func placeSubviews(
-        in bounds: CGRect,
-        proposal: ProposedViewSize,
-        subviews: Subviews,
-        cache: inout ()
-    ) {
-        for subview in subviews {
-            let size = subview.sizeThatFits(.unspecified)
-            subview.place(
-                at: CGPoint(x: bounds.midX, y: bounds.minY),
-                anchor: .top,
-                proposal: ProposedViewSize(size)
-            )
+    private func naturalSize(subviews: Subviews) -> CGSize {
+        switch mode {
+        case .closed:
+            return closedSize
+        case .compact:
+            return compactSize
+        case .expanded:
+            // The newest body is the current one; an older one is leaving.
+            let body = subviews.last { $0[NotchSurfaceRole.self] == .body }
+            let height = body.map { bodySize($0).height } ?? 0
+            return CGSize(width: cardWidth, height: min(maxHeight, bandHeight + height))
         }
+    }
+
+    private func bodySize(_ subview: LayoutSubview) -> CGSize {
+        let size = subview.sizeThatFits(
+            ProposedViewSize(width: cardWidth, height: max(0, maxHeight - bandHeight))
+        )
+        return CGSize(width: cardWidth, height: size.height)
     }
 }
 
@@ -541,45 +601,55 @@ private struct CappedHeightLayout: Layout {
     }
 }
 
+/// The system's own progress symbol, animated by the system's variable
+/// colour effect while active and still otherwise.
+@MainActor
+private struct ActivityIndicator: View {
+    let active: Bool
+
+    var body: some View {
+        Image(systemName: "progress.indicator")
+            .symbolEffect(.variableColor.iterative.dimInactiveLayers.nonReversing, isActive: active)
+            .accessibilityHidden(true)
+    }
+}
+
+/// A step: a live activity indicator while it runs, then a calm check in
+/// secondary text when done. Only a failure uses colour.
 @MainActor
 private struct StepRow: View {
     let step: NotchStep
     let secondary: Color
-    let reduceMotion: Bool
+    let animated: Bool
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: Tokens.Spacing.s) {
-            Image(systemName: symbol)
+            statusImage
                 .font(.callout)
-                .foregroundStyle(color)
-                .symbolEffect(.pulse, isActive: step.status == .running && !reduceMotion)
+                .fontWeight(.semibold)
+                .frame(width: Tokens.Spacing.l)
                 .accessibilityLabel(statusLabel)
             Text(step.label)
                 .font(.callout)
-                .foregroundStyle(step.status == .done ? secondary : .primary)
+                .fontWeight(step.status == .running ? .medium : .regular)
+                .foregroundStyle(step.status == .running ? .primary : secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
+        .animation(.easeInOut(duration: Tokens.Notch.crossFade), value: step.status)
     }
 
-    private var symbol: String {
+    @ViewBuilder
+    private var statusImage: some View {
         switch step.status {
         case .running:
-            return "circle.dotted"
+            ActivityIndicator(active: animated)
+                .foregroundStyle(.primary)
         case .done:
-            return "checkmark.circle.fill"
+            Image(systemName: "checkmark")
+                .foregroundStyle(secondary)
         case .failed:
-            return "xmark.circle.fill"
-        }
-    }
-
-    private var color: Color {
-        switch step.status {
-        case .running:
-            return .accentColor
-        case .done:
-            return .green
-        case .failed:
-            return .red
+            Image(systemName: "xmark")
+                .foregroundStyle(.red)
         }
     }
 
@@ -595,114 +665,26 @@ private struct StepRow: View {
     }
 }
 
-/// Four capsule bars. With a measured level from Voice they move with the
-/// user's speech, each bar at its own gentle rhythm so speech never looks like
-/// one block; without one they breathe at rest. Reduce Motion keeps them still.
+/// The level bars: bar `i` is the measured level `i` publishes ago, newest
+/// next to the notch, eased over one publish. They are flat and still when
+/// there is no audio, and nothing moves that the voice didn't move.
 @MainActor
-private struct VoiceLevelView: View {
-    let level: Double?
+struct LevelBarsView: View {
+    let levels: LevelHistory
     let reduceMotion: Bool
 
-    private let weights: [CGFloat] = [0.45, 0.9, 0.7, 0.5]
-
     var body: some View {
-        Group {
-            if reduceMotion {
-                bars(levels: weights)
-            } else {
-                TimelineView(.animation) { timeline in
-                    bars(levels: liveLevels(at: timeline.date))
-                }
-                .animation(.smooth(duration: Tokens.Notch.levelResponse), value: level)
-            }
-        }
-        .accessibilityHidden(true)
-    }
-
-    private func bars(levels: [CGFloat]) -> some View {
-        HStack(alignment: .center, spacing: Tokens.Spacing.xs) {
-            ForEach(Array(levels.enumerated()), id: \.offset) { _, value in
+        let heights = LevelHistory.barHeights(levels.samples)
+        HStack(alignment: .center, spacing: Tokens.Notch.levelBarSpacing) {
+            ForEach(heights.indices, id: \.self) { index in
                 Capsule(style: .continuous)
-                    .fill(Color.accentColor)
-                    .frame(
-                        width: Tokens.Notch.levelBarWidth,
-                        height: barHeight(for: value)
-                    )
+                    .fill(Color.primary)
+                    .frame(width: Tokens.Notch.levelBarWidth, height: heights[index])
             }
         }
         .frame(height: Tokens.Notch.levelBarHeight)
-    }
-
-    private func barHeight(for value: CGFloat) -> CGFloat {
-        let clamped = min(1, max(0.15, value))
-        return max(Tokens.Notch.levelBarWidth, Tokens.Notch.levelBarHeight * clamped)
-    }
-
-    /// Each bar's height: its weight, scaled by the measured level (or a soft
-    /// resting level), with a small per-bar wave so the bars feel alive.
-    private func liveLevels(at date: Date) -> [CGFloat] {
-        let time = date.timeIntervalSinceReferenceDate
-        let measured = level.map { CGFloat(min(1, max(0, $0))) }
-        let drive = measured.map { 0.3 + 0.7 * $0 } ?? 0.7
-        let depth: CGFloat = measured == nil ? 0.45 : 0.3
-        return weights.enumerated().map { index, weight in
-            let wave = 0.5 + 0.5 * sin(time * (3.2 + Double(index) * 0.7) + Double(index) * 1.3)
-            return weight * drive * (1 - depth + depth * CGFloat(wave))
-        }
-    }
-}
-
-/// A short highlight that travels along the lower edge while thinking.
-@MainActor
-private struct ShimmerEdge: View {
-    let inset: CGFloat
-    let reduceMotion: Bool
-
-    var body: some View {
-        GeometryReader { proxy in
-            let width = proxy.size.width
-            let height = proxy.size.height
-            let shimmerWidth = Tokens.Notch.shimmerWidth
-            let shimmerHeight = Tokens.Notch.shimmerHeight
-            let travel = max(0, width - inset * 2 - shimmerWidth)
-
-            let lineY = height - shimmerHeight / 2 - Tokens.Spacing.xs
-            if reduceMotion {
-                capsule(width: shimmerWidth, height: shimmerHeight)
-                    .position(
-                        x: inset + travel / 2 + shimmerWidth / 2,
-                        y: lineY
-                    )
-                    .opacity(0.6)
-            } else {
-                TimelineView(.animation) { timeline in
-                    let phase = phase(at: timeline.date)
-                    capsule(width: shimmerWidth, height: shimmerHeight)
-                        .position(
-                            x: inset + travel * phase + shimmerWidth / 2,
-                            y: lineY
-                        )
-                        // Brightest mid-sweep, softer as it turns at each end.
-                        .opacity(0.45 + 0.5 * Double(sin(phase * .pi)))
-                }
-            }
-        }
-        .allowsHitTesting(false)
+        // Reduce Motion: bars still report the level, without easing.
+        .animation(reduceMotion ? nil : .smooth(duration: Tokens.Notch.levelResponse), value: heights)
         .accessibilityHidden(true)
-    }
-
-    private func capsule(width: CGFloat, height: CGFloat) -> some View {
-        Capsule(style: .continuous)
-            .fill(Color.accentColor)
-            .frame(width: width, height: height)
-    }
-
-    private func phase(at date: Date) -> CGFloat {
-        let duration = Tokens.Notch.shimmerDuration
-        let wrapped = date.timeIntervalSinceReferenceDate
-            .truncatingRemainder(dividingBy: duration) / duration
-        let triangle = wrapped < 0.5 ? wrapped * 2 : (1 - wrapped) * 2
-        // Ease each sweep so it glides rather than bouncing off the ends.
-        return CGFloat(triangle * triangle * (3 - 2 * triangle))
     }
 }

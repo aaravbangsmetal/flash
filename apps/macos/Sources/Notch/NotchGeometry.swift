@@ -75,15 +75,18 @@ public struct NotchDisplayMetrics: Equatable, Sendable {
         cutout?.midX ?? screenSize.width / 2
     }
 
-    /// Listening and thinking size: the notch plus one ear each side, or the
-    /// pill. The concave fillets sit outside the ears, so the body itself is
-    /// exactly `earWidth` wider than the hardware on each side.
-    public var restSize: CGSize {
+    /// The size the shape's radii are measured from: the closed hardware
+    /// notch, or the resting pill.
+    public var baseSize: CGSize {
+        cutout?.size ?? CGSize(width: Tokens.Notch.pillWidth, height: Tokens.Notch.pillHeight)
+    }
+
+    /// The compact size while listening or working: the hardware notch plus
+    /// `notch.sideWidth` on each side, at the notch's own height. The pill
+    /// keeps its resting size.
+    public var compactSize: CGSize {
         if let cutout {
-            return CGSize(
-                width: cutout.width + (Tokens.Notch.earWidth + Tokens.Notch.earRadius) * 2,
-                height: cutout.height
-            )
+            return CGSize(width: cutout.width + Tokens.Notch.sideWidth * 2, height: cutout.height)
         }
         return CGSize(width: Tokens.Notch.pillWidth, height: Tokens.Notch.pillHeight)
     }
@@ -94,28 +97,28 @@ public struct NotchDisplayMetrics: Equatable, Sendable {
         cutout?.size
     }
 
-    /// Fillet and bottom-corner radii for each presentation. The closed notch
-    /// has no fillet so it never spills past the hardware; the pill is a
-    /// capsule at rest and a rounded card when open.
-    public func surfaceRadii(for presentation: NotchPresentation) -> NotchSurfaceRadii {
-        switch (surface, presentation) {
-        case (.notch, .idle):
-            return NotchSurfaceRadii(ear: 0, corner: Tokens.Notch.closedCornerRadius)
-        case (.notch, .listening), (.notch, .thinking):
-            return NotchSurfaceRadii(ear: Tokens.Notch.earRadius, corner: Tokens.Notch.restCornerRadius)
-        case (.notch, _):
-            return NotchSurfaceRadii(ear: Tokens.Notch.earRadius, corner: Tokens.Notch.cornerRadius)
-        case (.pill, .idle), (.pill, .listening), (.pill, .thinking):
-            return NotchSurfaceRadii(ear: 0, corner: restSize.height / 2)
-        case (.pill, _):
-            return NotchSurfaceRadii(ear: 0, corner: Tokens.Notch.cornerRadius)
-        }
+    /// The shoulder the compact shape draws on each side.
+    public var compactShoulder: CGFloat {
+        shoulder(for: compactSize)
     }
 
-    /// Horizontal inset that keeps content inside the shape's body, clear of
-    /// the concave fillets.
-    public var contentInset: CGFloat {
-        hasNotch ? Tokens.Notch.earRadius : 0
+    /// The shoulder at full card width; content keeps clear of it.
+    public var cardShoulder: CGFloat {
+        shoulder(for: CGSize(width: cardWidth, height: cardMaxHeight))
+    }
+
+    /// Width beside the hardware notch for the state indicator and the level
+    /// bars, inside the compact shoulders.
+    public var slotWidth: CGFloat {
+        max(0, Tokens.Notch.sideWidth - compactShoulder)
+    }
+
+    private func shoulder(for size: CGSize) -> CGFloat {
+        NotchShapeGeometry(
+            style: hasNotch ? .notched : .pill,
+            rect: CGRect(origin: .zero, size: size),
+            base: baseSize
+        ).shoulder
     }
 
     public var cardWidth: CGFloat {
@@ -123,32 +126,33 @@ public struct NotchDisplayMetrics: Equatable, Sendable {
         return min(Tokens.Notch.cardWidth, max(0, screenSize.width - horizontalMargin))
     }
 
-    /// Ceiling for the whole expanded shape, notch band included.
+    /// Ceiling for the whole expanded shape, band included.
     public var cardMaxHeight: CGFloat {
-        let available = screenSize.height - panelTopOffset - Tokens.Spacing.l
+        let available = screenSize.height - panelTopOffset - Tokens.Spacing.l - Tokens.Notch.hoverGrow
         return max(0, min(Tokens.Notch.cardMaxHeight, available))
     }
 
-    /// Hardware notch band reserved at the top of a notched card.
-    public var notchBandHeight: CGFloat {
-        cutout?.height ?? 0
+    /// The row at the top of every open shape: the hardware notch's height,
+    /// or the resting pill's. The state indicator and level bars live here.
+    public var bandHeight: CGFloat {
+        cutout?.height ?? Tokens.Notch.pillHeight
     }
 
     public var cardHorizontalPadding: CGFloat {
-        Tokens.Spacing.l + contentInset
+        Tokens.Spacing.l + cardShoulder
     }
 
     public var cardTopPadding: CGFloat {
-        hasNotch ? Tokens.Spacing.s : Tokens.Spacing.m
+        Tokens.Spacing.xs
     }
 
     public var cardBottomPadding: CGFloat {
-        Tokens.Spacing.m
+        Tokens.Spacing.l
     }
 
-    /// Fixed chrome around the card content: notch band and top/bottom padding.
+    /// Fixed chrome around the card content: the band and top/bottom padding.
     public var cardChromeHeight: CGFloat {
-        notchBandHeight + cardTopPadding + cardBottomPadding
+        bandHeight + cardTopPadding + cardBottomPadding
     }
 
     /// Ceiling for the card's own content, after chrome is removed.
@@ -156,10 +160,12 @@ public struct NotchDisplayMetrics: Equatable, Sendable {
         max(0, cardMaxHeight - cardChromeHeight)
     }
 
+    /// The panel holds the largest card plus the hover growth on each side
+    /// and below, so a hovered card is never clipped.
     public var panelSize: CGSize {
         CGSize(
-            width: max(cardWidth, restSize.width),
-            height: cardMaxHeight
+            width: max(cardWidth, compactSize.width) + Tokens.Notch.hoverGrow * 2,
+            height: cardMaxHeight + Tokens.Notch.hoverGrow
         )
     }
 
@@ -174,41 +180,46 @@ public struct NotchDisplayMetrics: Equatable, Sendable {
         )
     }
 
-    /// The window frame that fits exactly `rootRect` (shape frame in root
-    /// coordinates) while the panel is clickable. The window top stays put.
+    /// The window frame that fits `rootRect` (shape frame in root
+    /// coordinates) plus its hover growth, while the panel is clickable. The
+    /// window top stays put.
     public func tightPanelFrame(for rootRect: CGRect) -> CGRect {
         let base = panelFrame
+        let grow = Tokens.Notch.hoverGrow
+        let grown = CGRect(
+            x: rootRect.minX - grow,
+            y: rootRect.minY,
+            width: rootRect.width + grow * 2,
+            height: rootRect.height + grow
+        ).intersection(CGRect(origin: .zero, size: panelSize))
         return CGRect(
-            x: base.minX + rootRect.minX,
-            y: base.maxY - rootRect.maxY,
-            width: rootRect.width,
-            height: rootRect.height
+            x: base.minX + grown.minX,
+            y: base.maxY - grown.maxY,
+            width: grown.width,
+            height: grown.height
         )
     }
 
-    /// Shape frame in panel coordinates, origin at the top left. `contentHeight`
-    /// is the card's own content; chrome and the card ceiling are applied here.
-    public func shapeFrame(for presentation: NotchPresentation, contentHeight: CGFloat) -> CGRect? {
-        switch presentation {
-        case .idle:
-            return nil
-        case .listening, .thinking:
-            let size = restSize
-            return CGRect(
-                x: (panelSize.width - size.width) / 2,
-                y: 0,
-                width: size.width,
-                height: size.height
-            )
-        case .acting, .speaking, .confirm:
+    /// The shape's size for a mode. `contentHeight` is the card's own
+    /// content; chrome and the card ceiling are applied here. Nil when the
+    /// shape is hidden: closed where there is no notch.
+    public func surfaceSize(for mode: NotchSurfaceMode, contentHeight: CGFloat) -> CGSize? {
+        switch mode {
+        case .closed:
+            return closedSize
+        case .compact:
+            return compactSize
+        case .expanded:
             let content = min(max(0, contentHeight), maxContentHeight)
-            return CGRect(
-                x: (panelSize.width - cardWidth) / 2,
-                y: 0,
-                width: cardWidth,
-                height: min(cardMaxHeight, content + cardChromeHeight)
-            )
+            return CGSize(width: cardWidth, height: min(cardMaxHeight, content + cardChromeHeight))
         }
+    }
+
+    /// Shape frame in panel coordinates, origin at the top left, centred
+    /// under the notch.
+    public func shapeFrame(for mode: NotchSurfaceMode, contentHeight: CGFloat) -> CGRect? {
+        guard let size = surfaceSize(for: mode, contentHeight: contentHeight) else { return nil }
+        return CGRect(x: (panelSize.width - size.width) / 2, y: 0, width: size.width, height: size.height)
     }
 }
 
@@ -222,17 +233,6 @@ public extension NotchDisplayMetrics {
             auxiliaryTopRight: screen.auxiliaryTopRightArea ?? .zero,
             safeAreaTop: screen.safeAreaInsets.top
         )
-    }
-}
-
-/// The two radii `NotchShape` animates between states.
-public struct NotchSurfaceRadii: Equatable, Sendable {
-    public let ear: CGFloat
-    public let corner: CGFloat
-
-    public init(ear: CGFloat, corner: CGFloat) {
-        self.ear = ear
-        self.corner = corner
     }
 }
 

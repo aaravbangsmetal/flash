@@ -40,13 +40,13 @@ public final class NotchPresenter: NotchPresenting {
         set { model.request = newValue }
     }
 
-    /// The route line in the card footer. Empty hides it.
+    /// The route the coordinator reports; the card doesn't show it.
     public var route: String {
         get { model.route }
         set { model.route = newValue }
     }
 
-    /// 0...1 measured voice level; nil draws a resting wave.
+    /// 0...1 measured voice level; nil means no audio and flat bars.
     public var voiceLevel: Double? {
         get { model.voiceLevel }
         set { model.voiceLevel = newValue }
@@ -222,13 +222,13 @@ public final class NotchPresenter: NotchPresenting {
         return panel
     }
 
-    /// Only the acting and confirm cards take clicks. The panel stays
-    /// click-through when the shape is not interactive, and shrinks to the card
-    /// while it is so transparent space never blocks the app underneath.
+    /// Only the open step, answer and confirm cards take the pointer. The
+    /// panel stays click-through otherwise, and shrinks to the card while it
+    /// is interactive so transparent space never blocks the app underneath.
     private func updateInteraction() {
         guard let panel, let hostingView else { return }
         let presentation = model.presentation
-        let interactive = Self.isInteractive(presentation)
+        let interactive = isInteractive
         let rect = interactive ? model.surfaceFrame : nil
         updatePanelFrame(presentation: presentation, surfaceRect: rect)
         hostingView.interactiveRect = rect
@@ -237,7 +237,7 @@ public final class NotchPresenter: NotchPresenting {
 
     private func updatePanelFrame(presentation: NotchPresentation, surfaceRect: CGRect?) {
         guard let panel, let base = displayMetrics?.panelFrame else { return }
-        guard Self.isInteractive(presentation) else {
+        guard isInteractive else {
             shrinkTask?.cancel()
             shrinkTask = nil
             if !panel.frame.equalTo(base) {
@@ -255,7 +255,7 @@ public final class NotchPresenter: NotchPresenting {
         if !atBase, target.height < panel.frame.height - 0.5 {
             // Let the taller card collapse with the morph before trimming the window.
             shrinkTask = Task { [weak self] in
-                try? await Task.sleep(for: .seconds(Tokens.Notch.morphDuration))
+                try? await Task.sleep(for: .seconds(Tokens.Notch.closeDuration))
                 guard !Task.isCancelled else { return }
                 self?.applyCurrentTightFrame()
             }
@@ -268,7 +268,7 @@ public final class NotchPresenter: NotchPresenting {
 
     private func applyCurrentTightFrame() {
         guard let panel,
-              Self.isInteractive(model.presentation),
+              isInteractive,
               let rect = model.surfaceFrame else {
             return
         }
@@ -282,13 +282,14 @@ public final class NotchPresenter: NotchPresenting {
         displayMetrics?.tightPanelFrame(for: surfaceRect) ?? .zero
     }
 
-    private static func isInteractive(_ presentation: NotchPresentation) -> Bool {
-        switch presentation {
-        case .acting, .confirm:
-            return true
-        case .idle, .listening, .thinking, .speaking:
-            return false
-        }
+    /// The same rule the view uses for its pointer feedback.
+    private var isInteractive: Bool {
+        NotchSurfacePlan(
+            presentation: model.presentation,
+            request: model.request,
+            steps: model.steps,
+            answer: model.answer
+        ).isInteractive
     }
 
     private func screenParametersChanged() {

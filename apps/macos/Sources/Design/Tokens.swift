@@ -6,56 +6,75 @@ import SwiftUI
 /// added here and documented in docs/design.md in the same pull request.
 public enum Tokens {
     public enum Notch {
-        /// Extra width each side while listening: 28 pt clears the voice level
-        /// and glyph with a 4-pt-grid margin around the hardware notch.
-        public static let earWidth: CGFloat = 28
+        /// Width the compact state adds on each side of the hardware notch:
+        /// room for the state indicator or the level bars, plus the shoulder
+        /// curve, on the 4-pt grid.
+        public static let sideWidth: CGFloat = 36
         /// Expanded card width: 360 pt, the standard macOS popover width.
         public static let cardWidth: CGFloat = 360
         /// Expanded card ceiling: keeps the card on screen on a 13-inch display.
         public static let cardMaxHeight: CGFloat = 420
-        /// Bottom corners follow the hardware notch's continuous curve.
-        public static let cornerRadius: CGFloat = 16
-        /// Resting glass pill width where there is no hardware notch: fits the
-        /// glyph and the voice level with breathing room.
-        public static let pillWidth: CGFloat = 140
-        /// Resting pill height: matches the 32-pt notch band beside the menu bar.
-        public static let pillHeight: CGFloat = 32
-        /// Matched-geometry morph between states.
-        public static let morphDuration: TimeInterval = 0.35
-        /// Fade for content once the shape leads the transition.
-        public static let contentFade: TimeInterval = 0.16
-        /// Delay before content fades in, so the shape morphs first.
-        public static let contentDelay: TimeInterval = 0.18
-        /// Voice level bar width: thin enough for four bars in a notch ear.
-        public static let levelBarWidth: CGFloat = 2
-        /// Tallest voice level bar: 14 pt fits inside the 28-pt ear.
-        public static let levelBarHeight: CGFloat = 14
-        /// Thinking shimmer length: a short highlight on the lower edge.
-        public static let shimmerWidth: CGFloat = 44
-        /// Thinking shimmer thickness: a 2-pt line along the lower edge.
-        public static let shimmerHeight: CGFloat = 2
-        /// Time for the thinking shimmer to cross the lower edge.
-        public static let shimmerDuration: TimeInterval = 1.6
-        /// Concave fillet where an open notch flows into the menu bar edge.
-        /// It starts at 0 when closed so the shape stays inside the hardware.
-        public static let earRadius: CGFloat = 8
         /// Bottom corners of the closed notch: rounder than the hardware's own
         /// corners, so the black shape never shows past them.
         public static let closedCornerRadius: CGFloat = 10
-        /// Bottom corners while listening and thinking, one step softer than
-        /// the 32-pt band so the ears read as part of the hardware.
-        public static let restCornerRadius: CGFloat = 12
-        /// Spring bounce for the open and close morph; a touch of overshoot
-        /// makes the shape feel physical without wobbling.
-        public static let morphBounce: Double = 0.12
+        /// Largest bottom corner radius, reached as the card grows tall.
+        public static let cornerRadiusMax: CGFloat = 22
+        /// Corner radius gained per point the shape drops below the notch, so
+        /// corners scale with the surface instead of jumping between sizes.
+        public static let cornerGrowth: CGFloat = 0.08
+        /// Largest concave shoulder where the shape meets the menu bar edge.
+        public static let shoulderRadiusMax: CGFloat = 12
+        /// Shoulder radius gained per point the shape widens on each side. It
+        /// is 0 when closed, so the closed shape is exactly the hardware.
+        public static let shoulderGrowth: CGFloat = 0.25
+        /// Resting glass pill width where there is no hardware notch: fits the
+        /// state indicator and the level bars with breathing room.
+        public static let pillWidth: CGFloat = 140
+        /// Resting pill height: matches the 32-pt notch band beside the menu bar.
+        public static let pillHeight: CGFloat = 32
+        /// Opening spring: response time of the shape growing out of the notch.
+        public static let morphDuration: TimeInterval = 0.42
+        /// Opening spring bounce: about 2% overshoot, enough to feel physical
+        /// without wobbling.
+        public static let morphBounce: Double = 0.22
+        /// Closing spring: critically damped and quicker, so it settles back
+        /// into the hardware without overshooting.
+        public static let closeDuration: TimeInterval = 0.30
+        /// Spring for size changes inside the open card, such as a new step or
+        /// a streaming answer.
+        public static let resizeDuration: TimeInterval = 0.32
+        /// Content fade-in once the shape has started opening.
+        public static let contentFade: TimeInterval = 0.22
+        /// Delay before content starts to appear, so the shape leads.
+        public static let contentDelay: TimeInterval = 0.06
         /// Quick fade for content leaving, so it is gone before the shape closes.
         public static let contentFadeOut: TimeInterval = 0.10
-        /// Response of the voice level bars to a new measured level.
-        public static let levelResponse: TimeInterval = 0.12
+        /// Blur radius content enters from and leaves to.
+        public static let contentBlur: CGFloat = 6
+        /// Scale content enters from, anchored at the top edge.
+        public static let contentScale: CGFloat = 0.94
+        /// Cross-fade between states inside the open card.
+        public static let crossFade: TimeInterval = 0.18
         /// How long the panel stays up after idle so the close morph can finish.
         public static let closeHold: TimeInterval = 0.45
         /// Scale the pill shrinks toward as it fades out at idle.
         public static let hideScale: CGFloat = 0.9
+        /// How far the open surface grows on each side while hovered.
+        public static let hoverGrow: CGFloat = 3
+        /// How far it stays grown while pressed: less than hover, so a press
+        /// reads as pushing in.
+        public static let pressGrow: CGFloat = 1
+        /// Number of level bars: each one is the measured level one sample
+        /// further back in time.
+        public static let levelBarCount: Int = 5
+        /// Level bar width; a silent bar is a dot this wide.
+        public static let levelBarWidth: CGFloat = 3
+        /// Gap between level bars.
+        public static let levelBarSpacing: CGFloat = 2
+        /// Tallest level bar: 14 pt fits inside the 32-pt notch band.
+        public static let levelBarHeight: CGFloat = 14
+        /// Easing between two level samples, about one publish interval.
+        public static let levelResponse: TimeInterval = 0.08
     }
 
     public enum Confirm {
@@ -74,10 +93,10 @@ public enum Tokens {
         public static let size: CGFloat = 18
         /// Flash's cursor relative to the system arrow's height.
         public static let systemScale: CGFloat = 0.85
-        /// Soft drop shadow under the pointer so it lifts off any background.
-        public static let shadowRadius: CGFloat = 2.5
+        /// Soft drop shadow under the pointer so it lifts off light content.
+        public static let shadowRadius: CGFloat = 3
         public static let shadowOffset: CGFloat = 1
-        public static let shadowOpacity: Double = 0.35
+        public static let shadowOpacity: Double = 0.3
         /// Gap to the label capsule: one 8-pt grid step.
         public static let labelGap: CGFloat = 8
         /// Shortest flight: the design's 250 ms floor.
@@ -93,15 +112,24 @@ public enum Tokens {
         public static let flightBowMax: CGFloat = 48
         /// Fade used instead of flight when Reduce Motion is on.
         public static let fadeDuration: TimeInterval = 0.20
-        /// Contrasting outline around the cursor shape, drawn inside the
-        /// silhouette so the tip stays exactly on the hotspot.
+        /// Hairline around glass surfaces under Increase Contrast and Reduce
+        /// Transparency.
         public static let outline: CGFloat = 1.5
-        /// Faint fill inside the click ripple ring.
-        public static let rippleFillOpacity: Double = 0.18
+        /// White border drawn outside the pointer's dark fill, so it reads on
+        /// dark content. The fill's tip stays exactly on the hotspot.
+        public static let border: CGFloat = 1.75
+        /// How far the pointer's fill is lifted from pure black toward white:
+        /// near-black, so the border and shadow read as one object.
+        public static let fillLift: Double = 0.1
+        /// White hairline around the dark label capsule.
+        public static let labelHairline: CGFloat = 1
+        /// Faint dark fill inside the click ripple ring.
+        public static let rippleFillOpacity: Double = 0.12
         /// Ring diameter at the end of a click ripple.
         public static let rippleSize: CGFloat = 40
-        /// Ring line width for a click ripple.
-        public static let rippleStroke: CGFloat = 3
+        /// Ring line width for a click ripple; it gets the pointer's white
+        /// border on both sides.
+        public static let rippleStroke: CGFloat = 2
         /// How long a click ripple lasts.
         public static let rippleDuration: TimeInterval = 0.4
         /// Cursor size setting multipliers (`SettingsKeys.cursorSize`).

@@ -18,7 +18,11 @@ enum NotchChecks {
         registry.add("notch.geometry.tight-panel") { try checkTightPanelFrames() }
         registry.add("notch.panel.configuration") { try checkPanelConfiguration() }
         registry.add("notch.shape") { try checkShape() }
-        registry.add("notch.shape.radii") { try checkSurfaceRadii() }
+        registry.add("notch.shape.scaling") { try checkShapeScaling() }
+        registry.add("notch.plan") { try checkSurfacePlan() }
+        registry.add("notch.symbols") { try checkSymbols() }
+        registry.add("notch.motion") { try checkMotion() }
+        registry.add("notch.level-bars") { try checkLevelBars() }
         registry.add("notch.confirm.placement") { try checkConfirmPlacement() }
         registry.add("notch.confirm.at-target-model") { try await checkConfirmAtTargetModel() }
         registry.add("notch.model.states") { try checkModelStates() }
@@ -69,7 +73,6 @@ enum NotchChecks {
     )
 
     private static let request = "Open Notes and write a haiku"
-    private static let route = "OpenAI"
     private static let actingSteps = [
         NotchStep(id: "s1", label: "Open Notes", status: .done),
         NotchStep(id: "s2", label: "Write a haiku", status: .running),
@@ -91,48 +94,46 @@ enum NotchChecks {
         try expect(m.cardWidth == Tokens.Notch.cardWidth, "cardWidth \(m.cardWidth)")
         try expect(m.cardMaxHeight == Tokens.Notch.cardMaxHeight, "cardMaxHeight \(m.cardMaxHeight)")
 
-        let rest = m.restSize
+        let compact = m.compactSize
+        try expect(compact == CGSize(width: 179 + Tokens.Notch.sideWidth * 2, height: 32), "compact size \(compact)")
+        try expect(m.baseSize == CGSize(width: 179, height: 32), "base is the hardware notch")
+        let grow = Tokens.Notch.hoverGrow
+        try expect(m.panelSize == CGSize(width: 360 + grow * 2, height: 420 + grow), "panel size \(m.panelSize)")
         try expect(
-            rest == CGSize(
-                width: 179 + (Tokens.Notch.earWidth + Tokens.Notch.earRadius) * 2,
-                height: 32
-            ),
-            "rest size \(rest)"
-        )
-        try expect(m.panelSize == CGSize(width: 360, height: 420), "panel size \(m.panelSize)")
-        try expect(
-            m.panelFrame == CGRect(x: 555, y: 536, width: 360, height: 420),
+            m.panelFrame == CGRect(x: 555 - grow, y: 536 - grow, width: 360 + grow * 2, height: 420 + grow),
             "panel frame \(m.panelFrame)"
         )
         try expect(m.panelFrame.maxY == m.screenFrame.maxY, "panel must sit at the top edge")
         try expect(m.panelFrame.midX == m.screenFrame.minX + m.centerX, "panel must centre on the notch")
 
-        let listening = try unwrap(m.shapeFrame(for: .listening, contentHeight: 0))
+        let listening = try unwrap(m.shapeFrame(for: .compact, contentHeight: 0))
         try expect(
-            listening == CGRect(
-                x: (360 - rest.width) / 2,
-                y: 0,
-                width: rest.width,
-                height: 32
-            ),
-            "listening frame \(listening)"
+            listening == CGRect(x: (m.panelSize.width - compact.width) / 2, y: 0, width: compact.width, height: 32),
+            "compact frame \(listening)"
         )
-        let thinking = try unwrap(m.shapeFrame(for: .thinking, contentHeight: 0))
-        try expect(thinking == listening, "thinking frame \(thinking)")
-        try expect(m.shapeFrame(for: .idle, contentHeight: 0) == nil, "idle must be hidden")
+        let closed = try unwrap(m.shapeFrame(for: .closed, contentHeight: 0))
+        try expect(closed.size == CGSize(width: 179, height: 32), "closed is exactly the hardware notch: \(closed)")
+        try expect(closed.midX == m.panelSize.width / 2, "closed shape centres on the notch")
 
-        let acting = try unwrap(m.shapeFrame(for: .acting, contentHeight: 100))
+        let acting = try unwrap(m.shapeFrame(for: .expanded, contentHeight: 100))
         try expect(acting.width == 360, "acting width \(acting.width)")
-        try expect(acting.minX == 0, "card should span the panel")
+        try expect(acting.minX == grow, "card spans the panel inside the hover margin")
         try expect(acting.minY == 0, "card must start at the top edge")
-        try expect(acting.height == 152, "acting height \(acting.height)")
+        try expect(acting.height == 100 + m.cardChromeHeight, "acting height \(acting.height)")
 
-        let capped = try unwrap(m.shapeFrame(for: .speaking, contentHeight: 5_000))
+        let capped = try unwrap(m.shapeFrame(for: .expanded, contentHeight: 5_000))
         try expect(capped.height == Tokens.Notch.cardMaxHeight, "capped height \(capped.height)")
+
+        // Content stays inside the band and the card's shoulders.
+        try expect(m.bandHeight == 32, "band is the hardware height")
+        try expect(m.compactShoulder > 0 && m.compactShoulder < Tokens.Notch.sideWidth, "compact shoulder")
+        try expect(m.slotWidth == Tokens.Notch.sideWidth - m.compactShoulder, "slot width \(m.slotWidth)")
+        try expect(m.slotWidth >= barsWidth, "the level bars fit beside the notch: \(m.slotWidth)")
+        try expect(m.cardHorizontalPadding == Tokens.Spacing.l + m.cardShoulder, "card padding clears the shoulders")
 
         // The hardware band and padding leave a content ceiling below the card cap.
         let expectedContent = Tokens.Notch.cardMaxHeight
-            - m.notchBandHeight
+            - m.bandHeight
             - m.cardTopPadding
             - m.cardBottomPadding
         try expect(m.maxContentHeight == expectedContent, "content ceiling \(m.maxContentHeight)")
@@ -146,16 +147,17 @@ enum NotchChecks {
         try expect(m.menuBarHeight == 25, "menu bar height \(m.menuBarHeight)")
         try expect(m.panelTopOffset == 25 + Tokens.Spacing.s, "panel top offset \(m.panelTopOffset)")
         try expect(
-            m.restSize == CGSize(width: Tokens.Notch.pillWidth, height: Tokens.Notch.pillHeight),
-            "rest size \(m.restSize)"
+            m.compactSize == CGSize(width: Tokens.Notch.pillWidth, height: Tokens.Notch.pillHeight),
+            "compact size \(m.compactSize)"
         )
+        try expect(m.closedSize == nil && m.shapeFrame(for: .closed, contentHeight: 0) == nil, "the pill hides when closed")
 
         let panel = m.panelSize
-        try expect(panel.width == Tokens.Notch.cardWidth, "panel width \(panel.width)")
-        try expect(panel.height == Tokens.Notch.cardMaxHeight, "panel height \(panel.height)")
+        try expect(panel.width == Tokens.Notch.cardWidth + Tokens.Notch.hoverGrow * 2, "panel width \(panel.width)")
+        try expect(panel.height == Tokens.Notch.cardMaxHeight + Tokens.Notch.hoverGrow, "panel height \(panel.height)")
         try expect(
             m.panelFrame == CGRect(
-                x: 540,
+                x: 540 - Tokens.Notch.hoverGrow,
                 y: 900 - m.panelTopOffset - panel.height,
                 width: panel.width,
                 height: panel.height
@@ -164,7 +166,7 @@ enum NotchChecks {
         )
         try expect(m.panelFrame.maxY == 900 - m.panelTopOffset, "panel starts below the menu bar")
 
-        let listening = try unwrap(m.shapeFrame(for: .listening, contentHeight: 0))
+        let listening = try unwrap(m.shapeFrame(for: .compact, contentHeight: 0))
         try expect(
             listening == CGRect(
                 x: (panel.width - Tokens.Notch.pillWidth) / 2,
@@ -174,12 +176,11 @@ enum NotchChecks {
             ),
             "listening pill \(listening)"
         )
-        let acting = try unwrap(m.shapeFrame(for: .acting, contentHeight: 120))
+        let acting = try unwrap(m.shapeFrame(for: .expanded, contentHeight: 120))
         try expect(acting.minY == 0, "card must start at the panel's top")
         try expect(acting.width == Tokens.Notch.cardWidth, "card width \(acting.width)")
         try expect(acting.height == 120 + m.cardChromeHeight, "card height \(acting.height)")
-        let confirm = NotchConfirm(id: "c1", text: "Send this message?")
-        let capped = try unwrap(m.shapeFrame(for: .confirm(confirm), contentHeight: 5_000))
+        let capped = try unwrap(m.shapeFrame(for: .expanded, contentHeight: 5_000))
         try expect(capped.height == Tokens.Notch.cardMaxHeight, "capped height \(capped.height)")
     }
 
@@ -196,7 +197,7 @@ enum NotchChecks {
         try expect(panel.minX >= m.screenFrame.minX, "panel left of screen: \(panel)")
         try expect(panel.maxX <= m.screenFrame.maxX, "panel right of screen: \(panel)")
 
-        let pill = try unwrap(m.shapeFrame(for: .listening, contentHeight: 0))
+        let pill = try unwrap(m.shapeFrame(for: .compact, contentHeight: 0))
         try expect(
             pill == CGRect(
                 x: (m.panelSize.width - Tokens.Notch.pillWidth) / 2,
@@ -242,9 +243,9 @@ enum NotchChecks {
         let expectedWidth = 320 - Tokens.Spacing.l * 2
         try expect(narrow.cardWidth == expectedWidth, "narrow card width \(narrow.cardWidth)")
         let panel = narrow.panelFrame
-        try expect(panel.minX == Tokens.Spacing.l, "narrow panel x \(panel.minX)")
-        try expect(panel.maxX == 320 - Tokens.Spacing.l, "narrow panel maxX \(panel.maxX)")
-        let card = try unwrap(narrow.shapeFrame(for: .acting, contentHeight: 100))
+        try expect(panel.minX == Tokens.Spacing.l - Tokens.Notch.hoverGrow, "narrow panel x \(panel.minX)")
+        try expect(panel.maxX == 320 - Tokens.Spacing.l + Tokens.Notch.hoverGrow, "narrow panel maxX \(panel.maxX)")
+        let card = try unwrap(narrow.shapeFrame(for: .expanded, contentHeight: 100))
         try expect(card.width == expectedWidth, "narrow shape width \(card.width)")
         try expect(card.height == 100 + narrow.cardChromeHeight, "narrow shape height \(card.height)")
 
@@ -255,12 +256,15 @@ enum NotchChecks {
             auxiliaryTopRight: .zero,
             safeAreaTop: 0
         )
-        let expectedMax = 300 - short.panelTopOffset - Tokens.Spacing.l
+        let expectedMax = 300 - short.panelTopOffset - Tokens.Spacing.l - Tokens.Notch.hoverGrow
         try expect(short.cardMaxHeight == expectedMax, "short card ceiling \(short.cardMaxHeight)")
         try expect(short.panelFrame.minY == Tokens.Spacing.l, "short panel bottom \(short.panelFrame.minY)")
-        let tall = try unwrap(short.shapeFrame(for: .speaking, contentHeight: 5_000))
+        let tall = try unwrap(short.shapeFrame(for: .expanded, contentHeight: 5_000))
         try expect(tall.height == expectedMax, "short shape height \(tall.height)")
-        try expect(short.panelFrame.height == expectedMax, "short panel height \(short.panelFrame.height)")
+        try expect(
+            short.panelFrame.height == expectedMax + Tokens.Notch.hoverGrow,
+            "short panel height \(short.panelFrame.height)"
+        )
 
         // A screen narrower than the notch still keeps the resting shape on screen.
         let tiny = NotchDisplayMetrics(
@@ -287,21 +291,23 @@ enum NotchChecks {
 
     private static func checkTightPanelFrames() throws {
         // Notch card: the window top stays at the screen edge.
-        let notchCard = try unwrap(notchedScreen.shapeFrame(for: .acting, contentHeight: 100))
+        let grow = Tokens.Notch.hoverGrow
+        let notchCard = try unwrap(notchedScreen.shapeFrame(for: .expanded, contentHeight: 100))
         let notchTight = notchedScreen.tightPanelFrame(for: notchCard)
         try expect(notchTight.maxY == notchedScreen.screenFrame.maxY, "notch tight top \(notchTight)")
-        try expect(notchTight.height == notchCard.height, "notch tight height \(notchTight.height)")
+        try expect(notchTight.height == notchCard.height + grow, "notch tight height \(notchTight.height)")
+        try expect(notchTight.width == notchCard.width + grow * 2, "notch tight holds the hover growth")
         try expect(notchTight.midX == 735, "notch tight centre \(notchTight.midX)")
         try expect(notchTight.minY >= notchedScreen.screenFrame.minY, "notch tight on screen")
 
         // Pill card: the window top is the pill's top, below the menu bar.
-        let pillCard = try unwrap(plainScreen.shapeFrame(for: .acting, contentHeight: 120))
+        let pillCard = try unwrap(plainScreen.shapeFrame(for: .expanded, contentHeight: 120))
         let pillTight = plainScreen.tightPanelFrame(for: pillCard)
         try expect(
             pillTight.maxY == plainScreen.screenFrame.maxY - plainScreen.panelTopOffset,
             "pill tight top \(pillTight)"
         )
-        try expect(pillTight.height == pillCard.height, "pill tight height \(pillTight.height)")
+        try expect(pillTight.height == pillCard.height + grow, "pill tight height \(pillTight.height)")
         try expect(pillTight.midX == 720, "pill tight centre \(pillTight.midX)")
 
         // A card narrower than the resting notch on a tiny screen stays centred.
@@ -312,7 +318,7 @@ enum NotchChecks {
             auxiliaryTopRight: CGRect(x: 140, y: 568, width: 40, height: 32),
             safeAreaTop: 32
         )
-        let card = try unwrap(tiny.shapeFrame(for: .confirm(NotchConfirm(id: "c", text: "?")), contentHeight: 40))
+        let card = try unwrap(tiny.shapeFrame(for: .expanded, contentHeight: 40))
         let tight = tiny.tightPanelFrame(for: card)
         try expect(tight.minX >= tiny.screenFrame.minX, "tiny tight left \(tight.minX)")
         try expect(tight.maxX <= tiny.screenFrame.maxX, "tiny tight right \(tight.maxX)")
@@ -336,11 +342,14 @@ enum NotchChecks {
     }
 
     private static func checkShape() throws {
+        let base = CGSize(width: 120, height: 32)
         let rect = CGRect(x: 0, y: 0, width: 200, height: 40)
-        let ear = Tokens.Notch.earRadius
-        let notched = NotchShape(style: .notched).path(in: rect)
-        let pill = NotchShape(style: .pill).path(in: rect)
+        let notched = NotchShape(style: .notched, base: base).path(in: rect)
+        let pill = NotchShape(style: .pill, base: base).path(in: rect)
+        let geometry = NotchShapeGeometry(style: .notched, rect: rect, base: base)
+        let ear = geometry.shoulder
 
+        try expect(ear > 0, "an open shape has shoulders")
         try expect(
             abs(notched.boundingRect.width - rect.width) < 0.01
                 && abs(notched.boundingRect.height - rect.height) < 0.01,
@@ -351,82 +360,252 @@ enum NotchChecks {
                 && abs(pill.boundingRect.height - rect.height) < 0.01,
             "pill bounds \(pill.boundingRect)"
         )
-        // The top edge runs the full width and the fillet curves concavely
+        // The top edge runs the full width and the shoulder curves concavely
         // down into the body, meeting its side tangentially.
-        try expect(notched.contains(CGPoint(x: ear / 4, y: 0.05)), "fillet must reach the top edge")
-        try expect(!notched.contains(CGPoint(x: ear / 4, y: ear / 2)), "fillet must be concave")
+        try expect(notched.contains(CGPoint(x: ear / 4, y: 0.05)), "shoulder must reach the top edge")
+        try expect(!notched.contains(CGPoint(x: ear / 4, y: ear / 2)), "shoulder must be concave")
         try expect(notched.contains(CGPoint(x: ear + 1, y: 1)), "body top corner must be square")
-        try expect(notched.contains(CGPoint(x: ear + 0.5, y: ear + 1)), "body side starts at the fillet's end")
-        try expect(!notched.contains(CGPoint(x: ear - 0.5, y: ear + 1)), "nothing outside the body below the fillet")
-        try expect(notched.contains(CGPoint(x: rect.maxX - ear / 4, y: 0.05)), "right fillet reaches the top edge")
-        try expect(!notched.contains(CGPoint(x: rect.maxX - ear / 4, y: ear / 2)), "right fillet is concave")
+        try expect(notched.contains(CGPoint(x: ear + 0.5, y: ear + 1)), "body side starts at the shoulder's end")
+        try expect(!notched.contains(CGPoint(x: ear - 0.5, y: ear + 1)), "nothing outside the body below the shoulder")
+        try expect(notched.contains(CGPoint(x: rect.maxX - ear / 4, y: 0.05)), "right shoulder reaches the top edge")
+        try expect(!notched.contains(CGPoint(x: rect.maxX - ear / 4, y: ear / 2)), "right shoulder is concave")
         try expect(!notched.contains(CGPoint(x: ear + 1, y: 39)), "notch bottom corner must be rounded")
         try expect(notched.contains(CGPoint(x: rect.midX, y: 39)), "notch bottom edge is filled")
         try expect(!pill.contains(CGPoint(x: 1, y: 1)), "pill top corner must be rounded")
         try expect(!pill.contains(CGPoint(x: 1, y: 39)), "pill bottom corner must be rounded")
 
-        // Closed: no fillet, so the shape never spills past the hardware notch.
-        let closed = NotchShape(style: .notched, earRadius: 0, cornerRadius: Tokens.Notch.closedCornerRadius)
-            .path(in: rect)
+        // Closed: exactly the base, with no shoulder, so the shape never
+        // spills past the hardware notch.
+        let closedRect = CGRect(origin: .zero, size: base)
+        let closedGeometry = NotchShapeGeometry(style: .notched, rect: closedRect, base: base)
+        try expect(closedGeometry.shoulder == 0, "closed shape has no shoulder")
+        try expect(closedGeometry.body == closedRect, "closed body is the hardware notch")
+        try expect(closedGeometry.bottomRadius == Tokens.Notch.closedCornerRadius, "closed corners")
+        let closed = NotchShape(style: .notched, base: base).path(in: closedRect)
         try expect(closed.contains(CGPoint(x: 0.5, y: 0.5)), "closed notch has square top corners")
-        try expect(!closed.contains(CGPoint(x: 0.5, y: 39.5)), "closed notch has rounded bottom corners")
+        try expect(!closed.contains(CGPoint(x: 0.5, y: 31.5)), "closed notch has rounded bottom corners")
 
-        // Radii clamp so ears and corners never cross on tiny or odd rects.
+        // Radii clamp so shoulders and corners never cross on tiny or odd rects.
         let tiny = NotchShapeGeometry(
             style: .notched,
-            rect: CGRect(x: 0, y: 0, width: 20, height: 6),
-            earRadius: 50,
-            cornerRadius: 50
+            rect: CGRect(x: 0, y: 0, width: 40, height: 6),
+            base: CGSize(width: 0, height: 0)
         )
-        try expect(tiny.ear == 3, "ear clamps to half the height: \(tiny.ear)")
-        try expect(tiny.body.width == 14, "body keeps a positive width: \(tiny.body)")
-        try expect(tiny.bottomRadius == 3, "corner clamps below the ear: \(tiny.bottomRadius)")
-        let capsule = NotchShapeGeometry(style: .pill, rect: rect, earRadius: 9, cornerRadius: 99)
-        try expect(capsule.ear == 0 && capsule.topRadius == 20, "pill clamps to a capsule")
+        try expect(tiny.shoulder == 3, "shoulder clamps to half the height: \(tiny.shoulder)")
+        try expect(tiny.body.width == 34, "body keeps a positive width: \(tiny.body)")
+        try expect(tiny.bottomRadius == 3, "corner clamps below the shoulder: \(tiny.bottomRadius)")
+        let capsule = NotchShapeGeometry(style: .pill, rect: rect, base: CGSize(width: 140, height: 40))
+        try expect(capsule.shoulder == 0 && capsule.topRadius == 20, "resting pill is a capsule")
     }
 
-    private static func checkSurfaceRadii() throws {
-        let notch = notchedScreen
-        try expect(notch.closedSize == CGSize(width: 179, height: 32), "closed notch is the hardware notch")
-        try expect(
-            notch.surfaceRadii(for: .idle) == NotchSurfaceRadii(ear: 0, corner: Tokens.Notch.closedCornerRadius),
-            "closed radii"
-        )
-        try expect(
-            notch.surfaceRadii(for: .listening)
-                == NotchSurfaceRadii(ear: Tokens.Notch.earRadius, corner: Tokens.Notch.restCornerRadius),
-            "listening radii"
-        )
-        try expect(notch.surfaceRadii(for: .thinking) == notch.surfaceRadii(for: .listening), "thinking radii")
-        for card in [NotchPresentation.acting, .speaking, .confirm(confirm)] {
-            try expect(
-                notch.surfaceRadii(for: card)
-                    == NotchSurfaceRadii(ear: Tokens.Notch.earRadius, corner: Tokens.Notch.cornerRadius),
-                "card radii \(card)"
+    /// Shoulders and corners are functions of the shape's size, so they grow
+    /// with it continuously from the closed notch to the tallest card.
+    private static func checkShapeScaling() throws {
+        let m = notchedScreen
+        let base = m.baseSize
+        var lastShoulder: CGFloat = -1
+        var lastCorner: CGFloat = -1
+        for step in 0...20 {
+            let t = CGFloat(step) / 20
+            let size = CGSize(
+                width: base.width + (m.cardWidth - base.width) * t,
+                height: base.height + (m.cardMaxHeight - base.height) * t
             )
+            let g = NotchShapeGeometry(style: .notched, rect: CGRect(origin: .zero, size: size), base: base)
+            try expect(g.shoulder >= lastShoulder, "shoulder grows with the shape at \(t)")
+            try expect(g.bottomRadius >= lastCorner, "corner grows with the shape at \(t)")
+            lastShoulder = g.shoulder
+            lastCorner = g.bottomRadius
         }
-        // The body past the fillets is exactly the hardware plus one ear each side.
-        let listening = try unwrap(notch.shapeFrame(for: .listening, contentHeight: 0))
-        let body = NotchShapeGeometry(
+        try expect(lastShoulder == Tokens.Notch.shoulderRadiusMax, "card shoulder \(lastShoulder)")
+        try expect(lastCorner == Tokens.Notch.cornerRadiusMax, "card corner \(lastCorner)")
+
+        let compact = NotchShapeGeometry(
             style: .notched,
-            rect: listening,
-            earRadius: Tokens.Notch.earRadius,
-            cornerRadius: Tokens.Notch.restCornerRadius
-        ).body
-        try expect(body.width == 179 + Tokens.Notch.earWidth * 2, "listening body width \(body.width)")
-        try expect(notch.contentInset == Tokens.Notch.earRadius, "notch content clears the fillets")
+            rect: CGRect(origin: .zero, size: m.compactSize),
+            base: base
+        )
+        try expect(
+            compact.shoulder == Tokens.Notch.sideWidth * Tokens.Notch.shoulderGrowth,
+            "compact shoulder \(compact.shoulder)"
+        )
+        try expect(compact.bottomRadius == Tokens.Notch.closedCornerRadius, "compact keeps the notch's corners")
 
         let plain = plainScreen
-        try expect(plain.closedSize == nil, "no closed shape without a notch")
-        try expect(plain.contentInset == 0, "the pill has no fillets")
-        try expect(
-            plain.surfaceRadii(for: .listening) == NotchSurfaceRadii(ear: 0, corner: Tokens.Notch.pillHeight / 2),
-            "resting pill is a capsule"
+        let rest = NotchShapeGeometry(
+            style: .pill,
+            rect: CGRect(origin: .zero, size: plain.compactSize),
+            base: plain.baseSize
         )
-        try expect(
-            plain.surfaceRadii(for: .acting) == NotchSurfaceRadii(ear: 0, corner: Tokens.Notch.cornerRadius),
-            "pill card radii"
+        try expect(rest.topRadius == Tokens.Notch.pillHeight / 2, "resting pill is a capsule")
+        let card = NotchShapeGeometry(
+            style: .pill,
+            rect: CGRect(x: 0, y: 0, width: plain.cardWidth, height: 200),
+            base: plain.baseSize
         )
+        try expect(card.topRadius == Tokens.Notch.cornerRadiusMax, "pill card corners \(card.topRadius)")
+    }
+
+    // MARK: Plan, motion and levels
+
+    private static var barsWidth: CGFloat {
+        let count = CGFloat(Tokens.Notch.levelBarCount)
+        return count * Tokens.Notch.levelBarWidth + (count - 1) * Tokens.Notch.levelBarSpacing
+    }
+
+    /// The shape drops below the notch only when there is text to show.
+    private static func checkSurfacePlan() throws {
+        func plan(
+            _ presentation: NotchPresentation,
+            request: String = "",
+            steps: [NotchStep] = [],
+            answer: String = ""
+        ) -> NotchSurfacePlan {
+            NotchSurfacePlan(presentation: presentation, request: request, steps: steps, answer: answer)
+        }
+        try expect(plan(.idle).mode == .closed, "idle is closed")
+        try expect(plan(.idle, request: "x").mode == .closed, "idle stays closed")
+
+        let listening = plan(.listening)
+        try expect(listening.mode == .compact, "listening without words is compact")
+        try expect(listening.indicator == .listening && listening.accessory == .levels, "listening shows levels")
+        try expect(!listening.isInteractive, "compact stays click-through")
+        let transcript = plan(.listening, request: "open")
+        try expect(transcript.mode == .expanded && transcript.section == .request, "your words drop the card")
+        try expect(!transcript.isInteractive, "the live transcript stays click-through")
+
+        try expect(plan(.thinking).mode == .compact, "thinking without a request is compact")
+        try expect(plan(.thinking).accessory == .progress, "thinking shows progress")
+        try expect(plan(.acting).mode == .compact, "working with nothing to show is compact")
+        try expect(plan(.acting).accessory == .progress, "working shows progress")
+        let acting = plan(.acting, steps: actingSteps)
+        try expect(acting.mode == .expanded && acting.section == .steps, "steps open the card")
+        try expect(acting.isInteractive, "the step card takes Stop")
+        try expect(acting.accessory == .none, "running steps carry the activity, not the band")
+
+        try expect(plan(.speaking).mode == .compact, "speaking with no text is compact")
+        try expect(plan(.speaking).accessory == .levels, "speaking shows Flash's own level")
+        let speaking = plan(.speaking, answer: answer)
+        try expect(speaking.mode == .expanded && speaking.section == .answer, "an answer opens the card")
+        try expect(speaking.isInteractive, "the answer can be scrolled and selected")
+
+        let asking = plan(.confirm(confirm))
+        try expect(asking.mode == .expanded && asking.section == .confirm, "confirm is always open")
+        try expect(asking.isInteractive && asking.indicator == nil, "confirm takes Deny and Allow")
+
+        try expect(NotchSurfaceMode.closed < .compact && NotchSurfaceMode.compact < .expanded, "modes are ordered")
+    }
+
+    /// Every indicator and status glyph is a real SF Symbol on this system,
+    /// and none of them is the retired sparkle.
+    private static func checkSymbols() throws {
+        let names = NotchIndicator.allCases.map(\.symbol)
+            + ["progress.indicator", "checkmark", "xmark", "stop.fill", "exclamationmark.shield.fill"]
+        for name in names {
+            try expect(
+                NSImage(systemSymbolName: name, accessibilityDescription: nil) != nil,
+                "missing SF Symbol \(name)"
+            )
+            try expect(!name.contains("sparkle"), "no sparkle glyph: \(name)")
+        }
+    }
+
+    /// Opening overshoots slightly and settles; closing is critically damped
+    /// and never passes its target; content leads out and follows in.
+    private static func checkMotion() throws {
+        let open = NotchMotion.openSpring
+        let close = NotchMotion.closeSpring
+        let samples = stride(from: 0.0, through: 1.5, by: 0.005)
+        let openPeak = samples.map { NotchMotion.progress(open, at: $0) }.max() ?? 0
+        try expect(openPeak > 1.005 && openPeak < 1.05, "open spring overshoots slightly: \(openPeak)")
+        try expect(abs(NotchMotion.progress(open, at: 1.5) - 1) < 0.005, "open spring settles")
+
+        var last = 0.0
+        for time in samples {
+            let value = NotchMotion.progress(close, at: time)
+            try expect(value <= 1.0001, "close spring never overshoots: \(value) at \(time)")
+            try expect(value >= last - 0.0001, "close spring is monotonic at \(time)")
+            last = value
+        }
+        try expect(abs(last - 1) < 0.005, "close spring settles: \(last)")
+        try expect(close.settlingDuration < open.settlingDuration, "closing is crisper than opening")
+
+        try expect(NotchMotion.spring(from: .closed, to: .compact) == open, "opening uses the open spring")
+        try expect(NotchMotion.spring(from: .compact, to: .expanded) == open, "dropping uses the open spring")
+        try expect(NotchMotion.spring(from: .expanded, to: .closed) == close, "closing uses the close spring")
+        try expect(NotchMotion.spring(from: .expanded, to: .expanded) == NotchMotion.resizeSpring, "resize spring")
+
+        try expect(NotchMotion.enteringPhase(at: 0) == 0, "content waits for the shape")
+        try expect(NotchMotion.enteringPhase(at: Tokens.Notch.contentDelay) == 0, "content starts after the delay")
+        let entered = NotchMotion.enteringPhase(at: Tokens.Notch.contentDelay + Tokens.Notch.contentFade)
+        try expect(abs(entered - 1) < 0.0001, "content settles after its fade")
+        try expect(NotchMotion.leavingPhase(at: 0) == 1, "leaving content starts visible")
+        try expect(NotchMotion.leavingPhase(at: Tokens.Notch.contentFadeOut) == 0, "leaving content is gone")
+        try expect(
+            Tokens.Notch.contentFadeOut < Tokens.Notch.closeDuration,
+            "content leaves before the shape closes"
+        )
+        try expect(Tokens.Notch.closeHold >= Tokens.Notch.closeDuration, "the panel outlives the close")
+    }
+
+    /// The bars are a rolling history of the measured level: silence is flat,
+    /// and a single loud sample moves through the bars one per publish.
+    private static func checkLevelBars() throws {
+        let count = Tokens.Notch.levelBarCount
+        let flat = Tokens.Notch.levelBarWidth
+        let top = Tokens.Notch.levelBarHeight
+
+        var history = LevelHistory()
+        try expect(history.samples == Array(repeating: 0, count: count), "starts silent")
+        try expect(LevelHistory.barHeights(history.samples) == Array(repeating: flat, count: count), "silence is flat")
+
+        for _ in 0..<(count * 2) {
+            history.push(0)
+        }
+        try expect(history.isSilent, "zero levels stay silent")
+        try expect(LevelHistory.barHeights(history.samples) == Array(repeating: flat, count: count), "zero is flat")
+
+        // A step: one loud publish, then quiet ones. It walks outward from the
+        // notch one bar per publish, and every other bar stays flat.
+        history.push(1)
+        for index in 0..<count {
+            let heights = LevelHistory.barHeights(history.samples)
+            for bar in 0..<count {
+                let expected = bar == index ? top : flat
+                try expect(heights[bar] == expected, "step at publish \(index): bar \(bar) is \(heights[bar])")
+            }
+            history.push(0)
+        }
+        try expect(history.isSilent, "the step scrolls out")
+
+        // A held level fills the bars in order, newest first.
+        var held = LevelHistory()
+        held.push(0.5)
+        held.push(0.5)
+        let heights = LevelHistory.barHeights(held.samples)
+        try expect(heights[0] == heights[1] && heights[1] > heights[2], "held level fills from the notch")
+        try expect(heights[0] == flat + (top - flat) * 0.5, "levels map linearly: \(heights[0])")
+
+        // No audio is flat at once; bad input never escapes 0...1.
+        held.push(nil)
+        try expect(held.isSilent, "nil drops to silence at once")
+        held.push(.nan)
+        held.push(7)
+        held.push(-3)
+        try expect(held.samples.allSatisfy { (0...1).contains($0) }, "levels clamp: \(held.samples)")
+        try expect(held.samples[1] == 1 && held.samples[2] == 0, "clamped values: \(held.samples)")
+
+        // The model pushes on every publish, even of an equal value.
+        let model = NotchModel()
+        model.voiceLevel = 0.4
+        model.voiceLevel = 0.4
+        try expect(model.levelHistory.samples[0] == 0.4 && model.levelHistory.samples[1] == 0.4, "each publish samples")
+        model.voiceLevel = nil
+        try expect(model.levelHistory.isSilent, "no audio is flat")
+        model.state = .listening
+        model.voiceLevel = 0.9
+        model.state = .idle
+        try expect(model.levelHistory.isSilent && model.voiceLevel == nil, "idle clears the level")
     }
 
     // MARK: Confirm at the target
@@ -660,77 +839,248 @@ enum NotchChecks {
             ("pill", plainScreen),
         ]
         for (variant, metrics) in variants {
-            let surfaces: [(String, NotchPresentation, [NotchStep], String, String, String)] = [
-                ("idle", .idle, [], "", "", ""),
-                ("listening", .listening, [], "", "", ""),
-                ("thinking", .thinking, [], "", "", ""),
-                ("acting", .acting, actingSteps, "", request, route),
-                ("speaking", .speaking, actingSteps, answer, request, route),
-                ("confirm", .confirm(confirm), [], "", "", ""),
+            let surfaces: [(String, NotchPresentation, [NotchStep], String, String, LevelHistory)] = [
+                ("idle", .idle, [], "", "", .silent),
+                ("listening", .listening, [], "", "", speechLevels),
+                ("listening-silent", .listening, [], "", "", .silent),
+                ("listening-transcript", .listening, [], "", request, speechLevels),
+                ("thinking", .thinking, [], "", "", .silent),
+                ("working", .acting, [], "", "", .silent),
+                ("acting", .acting, actingSteps, "", request, .silent),
+                ("speaking", .speaking, actingSteps, answer, request, speechLevels),
+                ("confirm", .confirm(confirm), [], "", "", .silent),
             ]
-            for (state, presentation, steps, answer, request, route) in surfaces {
+            for (state, presentation, steps, answer, request, levels) in surfaces {
                 let name = "\(variant)-\(state)"
                 names.insert(name)
-                registry.addSurface(name) {
+                let plan = NotchSurfacePlan(presentation: presentation, request: request, steps: steps, answer: answer)
+                registry.addSurface(name, size: canvasSize(for: plan.mode)) {
                     renderCanvas(
                         metrics: metrics,
                         presentation: presentation,
                         steps: steps,
                         answer: answer,
                         request: request,
-                        route: route
+                        levels: levels
                     )
                 }
             }
         }
+        registerMotionStrips(in: registry)
         return names
+    }
+
+    /// A short canvas for the closed and compact states, so the captures
+    /// show the notch at a readable size; the card states get the tall one.
+    private static func canvasSize(for mode: NotchSurfaceMode) -> CGSize {
+        let width = Tokens.Notch.cardWidth + Tokens.Spacing.xl * 2
+        switch mode {
+        case .closed, .compact:
+            return CGSize(width: width, height: Tokens.Notch.pillHeight * 3)
+        case .expanded:
+            return CGSize(width: width, height: Tokens.Notch.cardMaxHeight * 0.6)
+        }
+    }
+
+    /// A recorded-looking level history: a syllable rising and falling,
+    /// newest next to the notch.
+    private static var speechLevels: LevelHistory {
+        var levels = LevelHistory()
+        for level in [0.15, 0.55, 0.9, 0.7, 0.35] {
+            levels.push(level)
+        }
+        return levels
+    }
+
+    // MARK: Motion strips
+
+    private enum StripTransition: String, CaseIterable {
+        case open
+        case morph
+        case close
+    }
+
+    private static let stripCellWidth: CGFloat = 400
+    private static let stripColumns = 4
+
+    /// Frames of the open, morph and close motion, sampled from the same
+    /// springs and content timing the live view uses (`NotchMotion`).
+    private static func registerMotionStrips(in registry: CheckRegistry) {
+        for transition in StripTransition.allCases {
+            let times = stripTimes(transition)
+            let rows = CGFloat((times.count + stripColumns - 1) / stripColumns)
+            let size = CGSize(
+                width: stripCellWidth * CGFloat(stripColumns),
+                height: stripCellHeight(transition) * rows
+            )
+            registry.addSurface("notch-motion-\(transition.rawValue)", size: size) {
+                motionStrip(transition, times: times)
+            }
+        }
+    }
+
+    private static func stripTimes(_ transition: StripTransition) -> [TimeInterval] {
+        switch transition {
+        case .open, .morph:
+            return [0, 0.04, 0.08, 0.12, 0.18, 0.26, 0.36, 0.6]
+        case .close:
+            return [0, 0.03, 0.06, 0.09, 0.13, 0.18, 0.24, 0.4]
+        }
+    }
+
+    private static func stripCellHeight(_ transition: StripTransition) -> CGFloat {
+        switch transition {
+        case .open:
+            return 96
+        case .morph, .close:
+            return 236
+        }
+    }
+
+    private static func stripSample(_ transition: StripTransition, at time: TimeInterval) -> NotchMotionSample {
+        let m = notchedScreen
+        switch transition {
+        case .open:
+            return NotchMotionSample(
+                other: m.closedSize ?? .zero,
+                progress: NotchMotion.progress(NotchMotion.spring(from: .closed, to: .compact), at: time),
+                entering: true,
+                bandPhase: NotchMotion.enteringPhase(at: time),
+                bodyPhase: 1
+            )
+        case .morph:
+            return NotchMotionSample(
+                other: m.compactSize,
+                progress: NotchMotion.progress(NotchMotion.spring(from: .compact, to: .expanded), at: time),
+                entering: true,
+                bandPhase: 1,
+                bodyPhase: NotchMotion.enteringPhase(at: time)
+            )
+        case .close:
+            let leaving = NotchMotion.leavingPhase(at: time)
+            return NotchMotionSample(
+                other: m.closedSize ?? .zero,
+                progress: NotchMotion.progress(NotchMotion.spring(from: .expanded, to: .closed), at: time),
+                entering: false,
+                bandPhase: leaving,
+                bodyPhase: leaving
+            )
+        }
+    }
+
+    private static func motionStrip(_ transition: StripTransition, times: [TimeInterval]) -> AnyView {
+        let rows = stride(from: 0, to: times.count, by: stripColumns).map {
+            Array(times[$0..<min($0 + stripColumns, times.count)])
+        }
+        let height = stripCellHeight(transition)
+        return AnyView(
+            VStack(spacing: 0) {
+                ForEach(rows.indices, id: \.self) { row in
+                    HStack(spacing: 0) {
+                        ForEach(rows[row], id: \.self) { time in
+                            stripFrame(transition, at: time)
+                                .frame(width: stripCellWidth, height: height)
+                                .clipped()
+                        }
+                    }
+                }
+            }
+        )
+    }
+
+    private static func stripFrame(_ transition: StripTransition, at time: TimeInterval) -> some View {
+        let m = notchedScreen
+        let presentation: NotchPresentation = transition == .open ? .listening : .acting
+        let steps = transition == .open ? [] : actingSteps
+        let request = transition == .open ? "" : Self.request
+        return ZStack(alignment: .top) {
+            menuBarStandIn(metrics: m)
+            NotchView(
+                metrics: m,
+                presentation: presentation,
+                steps: steps,
+                request: request,
+                levels: speechLevels,
+                sample: stripSample(transition, at: time)
+            )
+            // The hardware notch, outlined, so each frame shows the shape
+            // growing out of it and returning into it.
+            if let cutout = m.cutout {
+                UnevenRoundedRectangle(
+                    bottomLeadingRadius: Tokens.Notch.closedCornerRadius,
+                    bottomTrailingRadius: Tokens.Notch.closedCornerRadius,
+                    style: .continuous
+                )
+                .stroke(.tertiary, style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                .frame(width: cutout.width, height: cutout.height)
+            }
+        }
+        .overlay(alignment: .bottomLeading) {
+            Text("\(Int((time * 1000).rounded())) ms")
+                .font(.caption)
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+                .padding(Tokens.Spacing.s)
+        }
+        .overlay(alignment: .trailing) {
+            Rectangle().fill(.quaternary).frame(width: 1)
+        }
+        .environment(\.notchPreviewMaterial, true)
+    }
+
+    /// A window background with a menu bar band across the top.
+    private static func menuBarStandIn(metrics: NotchDisplayMetrics) -> some View {
+        ZStack(alignment: .top) {
+            Rectangle()
+                .fill(Color(nsColor: .windowBackgroundColor))
+            Rectangle()
+                .fill(.quaternary)
+                .frame(height: metrics.hasNotch ? metrics.bandHeight : metrics.menuBarHeight)
+        }
     }
 
     private static func registerAccessibilitySurfaces(in registry: CheckRegistry) {
         registry.addSurface("confirm-at-target", size: CGSize(width: 520, height: 320)) {
             confirmAtTargetCanvas()
         }
-        registry.addSurface("notch-listening-reduce-motion") {
+        registry.addSurface("notch-listening-reduce-motion", size: canvasSize(for: .compact)) {
             renderCanvas(
                 metrics: notchedScreen,
                 presentation: .listening,
                 steps: [],
                 answer: "",
                 request: "",
-                route: "",
+                levels: speechLevels,
                 reduceMotion: true
             )
         }
-        registry.addSurface("notch-acting-increased-contrast") {
+        registry.addSurface("notch-acting-increased-contrast", size: canvasSize(for: .expanded)) {
             renderCanvas(
                 metrics: notchedScreen,
                 presentation: .acting,
                 steps: actingSteps,
                 answer: "",
                 request: request,
-                route: route,
                 contrast: .increased
             )
         }
-        registry.addSurface("pill-thinking-reduce-motion") {
+        registry.addSurface("pill-thinking-reduce-motion", size: canvasSize(for: .compact)) {
             renderCanvas(
                 metrics: plainScreen,
                 presentation: .thinking,
                 steps: [],
                 answer: "",
                 request: "",
-                route: "",
                 reduceMotion: true
             )
         }
-        registry.addSurface("pill-acting-reduce-transparency") {
+        registry.addSurface("pill-acting-reduce-transparency", size: canvasSize(for: .expanded)) {
             renderCanvas(
                 metrics: plainScreen,
                 presentation: .acting,
                 steps: actingSteps,
                 answer: "",
                 request: request,
-                route: route,
                 reduceTransparency: true
             )
         }
@@ -771,30 +1121,29 @@ enum NotchChecks {
         )
     }
 
-    /// A window-background stand-in behind the notch so light and dark captures
-    /// show the black shape and glass pill against something.
+    /// A window background and menu bar stand-in behind the notch so light and
+    /// dark captures show the black shape and glass pill against something.
     private static func renderCanvas(
         metrics: NotchDisplayMetrics,
         presentation: NotchPresentation,
         steps: [NotchStep],
         answer: String,
         request: String,
-        route: String,
+        levels: LevelHistory = .silent,
         reduceMotion: Bool = false,
         contrast: ColorSchemeContrast = .standard,
         reduceTransparency: Bool = false
     ) -> AnyView {
         AnyView(
             ZStack(alignment: .top) {
-                Rectangle()
-                    .fill(Color(nsColor: .windowBackgroundColor))
+                menuBarStandIn(metrics: metrics)
                 NotchView(
                     metrics: metrics,
                     presentation: presentation,
                     steps: steps,
                     answer: answer,
                     request: request,
-                    route: route,
+                    levels: levels,
                     contrastOverride: contrast == .increased ? .increased : nil,
                     reduceMotionOverride: reduceMotion ? true : nil,
                     reduceTransparencyOverride: reduceTransparency ? true : nil
