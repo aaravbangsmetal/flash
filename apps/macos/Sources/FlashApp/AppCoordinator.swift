@@ -66,6 +66,7 @@ public final class AppCoordinator {
     @ObservationIgnored private let brain: any BrainSettingsProviding
     @ObservationIgnored private var revealTask: Task<Void, Never>?
     @ObservationIgnored private var settingsGeneration = 0
+    @ObservationIgnored private var routeTitle = ""
 
     public convenience init() {
         let overlay = OverlayPresenter()
@@ -116,11 +117,9 @@ public final class AppCoordinator {
     public func startSession() {
         revealTask?.cancel()
         revealTask = nil
-        answer = ""
-        notch.answer = ""
-        steps = []
-        notch.steps = []
+        clearTurn()
         notch.request = ""
+        notch.route = routeTitle
         notch.voiceLevel = nil
         isMuted = false
         lastErrorCode = nil
@@ -174,6 +173,7 @@ public final class AppCoordinator {
             guard let self, self.state != .idle else { return }
             self.sessionKeys.noteSpeech()
             self.showRequest(text)
+            self.clearTurn()
             self.core?.userFinal(text)
         }
         voice.onInterrupt = { [weak self] in
@@ -191,6 +191,14 @@ public final class AppCoordinator {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         notch.request = trimmed
+    }
+
+    /// Drops the previous turn's card content when a new request starts.
+    private func clearTurn() {
+        steps = []
+        notch.steps = []
+        answer = ""
+        notch.answer = ""
     }
 
     private func showCursor() {
@@ -213,7 +221,8 @@ public final class AppCoordinator {
     private func sendConfig() {
         let current = brain.currentBrain()
         core?.config(brain: current, settings: brain.currentSettings())
-        notch.route = current.map { BrainKindLabels.title(for: $0.kind) } ?? ""
+        routeTitle = current.map { BrainKindLabels.title(for: $0.kind) } ?? ""
+        notch.route = routeTitle
     }
 
     private func endOfSession() {
@@ -234,8 +243,15 @@ public final class AppCoordinator {
                 coreVersion = version
             }
         case .state(let newState):
+            let previous = state
             state = newState
             notch.state = newState
+            // A new turn drops the previous card content. `user.final` clears it
+            // in the voice handler; these transitions cover turns that did not
+            // arrive through voice.
+            if newState == .thinking || (previous == .listening && newState == .acting) {
+                clearTurn()
+            }
             if newState != .listening {
                 notch.voiceLevel = nil
             }
@@ -246,20 +262,14 @@ public final class AppCoordinator {
                 } else {
                     voice.start()
                 }
-            case .thinking:
-                answer = ""
-                notch.answer = ""
             case .idle:
                 isMuted = false
-                steps = []
-                notch.steps = []
-                answer = ""
-                notch.answer = ""
+                clearTurn()
                 sessionKeys.sessionDidStop()
                 voice.stop()
                 voice.interrupt()
                 endOfSession()
-            case .acting, .speaking:
+            case .thinking, .acting, .speaking:
                 break
             }
         case .step(let id, let label, let status):
