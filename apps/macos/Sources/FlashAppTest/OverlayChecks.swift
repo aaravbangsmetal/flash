@@ -17,6 +17,7 @@ enum OverlayChecks {
         registry.add("overlay.motion") { try checkMotion() }
         registry.add("overlay.shapes") { try checkShapes() }
         registry.add("overlay.pointer-hotspot") { try checkPointerHotspot() }
+        registry.add("overlay.pointer-shape") { try checkPointerShape() }
         registry.add("overlay.edge-clamping") { try checkEdgeClamping() }
         registry.add("overlay.marks") { try checkMarks() }
         registry.add("overlay.text") { try checkText() }
@@ -369,6 +370,22 @@ enum OverlayChecks {
             on: second
         )
         try expect(secondText == text, "text placement is per screen: \(secondText)")
+    }
+
+    /// The pointer is a compact arrowhead: a chevron base instead of a tail,
+    /// mirrored across its axis, with rounded corners everywhere but the tip.
+    private static func checkPointerShape() throws {
+        let side: CGFloat = 100
+        let path = CursorShape.path(size: side)
+        let bounds = path.boundingBoxOfPath
+        try expect(path.contains(CGPoint(x: 40, y: 52)), "the body between the edges is filled")
+        try expect(!path.contains(CGPoint(x: 30, y: 75)), "the base is cut in a chevron")
+        try expect(!path.contains(CGPoint(x: 50, y: 80)), "there is no tail")
+        try expect(bounds.width < side * 0.7 && bounds.height < side * 0.95, "compact: \(bounds)")
+        // Rounded foot and wing: their sharp corners are outside the fill.
+        try expect(!path.contains(CGPoint(x: 0.5, y: 91.5)), "the foot is rounded")
+        try expect(!path.contains(CGPoint(x: 64.5, y: 64.8)), "the wing is rounded")
+        try expect(Tokens.Cursor.border >= 1.5 && Tokens.Cursor.border <= 2, "border is 1.5–2 pt")
     }
 
     /// The pointer's tip is the hotspot: the path's top-left extreme is the

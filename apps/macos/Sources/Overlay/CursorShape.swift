@@ -3,58 +3,52 @@ import Design
 import Foundation
 import Shared
 
-/// Flash's own arrow pointer: a sharp tip, a straight left edge, a long
-/// diagonal to the wing and an angled tail. The tip is the hotspot and sits
-/// exactly at `origin`, so drawing the pointer at a target puts the tip on the
-/// target point. Every corner except the tip is softened slightly.
+/// Flash's own pointer: a compact, softly rounded triangular arrowhead. A
+/// straight left edge and a 45° leading edge meet at a sharp tip, and the
+/// base is cut in a shallow chevron, so it reads as an arrow rather than a
+/// triangle without needing a tail. The tip is the hotspot and sits exactly at
+/// `origin`, so drawing the pointer at a target puts the tip on the target
+/// point. The other three corners are rounded with true circular fillets.
 public enum CursorShape {
-    /// Vertices in a unit box whose height is the pointer size, clockwise
-    /// from the tip (y grows downward).
-    static let vertices: [CGPoint] = [
-        CGPoint(x: 0, y: 0),          // tip: the hotspot
-        CGPoint(x: 0, y: 0.80),       // foot of the straight left edge
-        CGPoint(x: 0.215, y: 0.615),  // base meets the tail
-        CGPoint(x: 0.355, y: 0.94),   // tail, outer corner
-        CGPoint(x: 0.47, y: 0.89),    // tail, end
-        CGPoint(x: 0.335, y: 0.575),  // tail meets the wing's base
-        CGPoint(x: 0.60, y: 0.575),   // wing
-    ]
+    /// A vertex in a unit box whose height is the pointer size (y grows
+    /// downward), with its fillet as a fraction of the size.
+    struct Vertex {
+        let point: CGPoint
+        let radius: CGFloat
+    }
 
-    /// Softening for every corner but the tip, as a fraction of the size.
-    private static let cornerRatio: CGFloat = 0.035
+    /// Clockwise from the tip. The foot and the wing sit at equal distances
+    /// from the tip, mirrored across the arrow's axis (22.5° from vertical),
+    /// and the chevron's inner corner sits on that axis.
+    static let vertices: [Vertex] = [
+        Vertex(point: CGPoint(x: 0, y: 0), radius: 0),            // tip: the hotspot
+        Vertex(point: CGPoint(x: 0, y: 0.92), radius: 0.05),      // foot of the left edge
+        Vertex(point: CGPoint(x: 0.237, y: 0.573), radius: 0.04), // chevron's inner corner
+        Vertex(point: CGPoint(x: 0.65, y: 0.65), radius: 0.05),   // wing
+    ]
 
     /// The hotspot for a pointer drawn at `origin`: the tip itself.
     public static func hotspot(origin: CGPoint = .zero) -> CGPoint {
         origin
     }
 
-    /// The pointer outline in local points; `size` is its height.
+    /// The pointer's fill outline in local points; `size` is its height. The
+    /// border and shadow are drawn around it, outside this path.
     public static func path(size: CGFloat, origin: CGPoint = .zero) -> CGPath {
         let side = max(size, 0)
         let path = CGMutablePath()
         guard side > 0 else { return path }
         let points = vertices.map { vertex in
-            CGPoint(x: origin.x + vertex.x * side, y: origin.y + vertex.y * side)
+            CGPoint(x: origin.x + vertex.point.x * side, y: origin.y + vertex.point.y * side)
         }
-        let count = points.count
-        let radius = side * cornerRatio
-
-        // The tip stays a true point. Each other corner becomes a short quad
-        // curve between two points cut back along its edges.
+        // The tip stays a true point; each other corner is a circular arc
+        // tangent to both of its edges.
         path.move(to: points[0])
-        for index in 1..<count {
-            let previous = points[index - 1]
-            let corner = points[index]
-            let next = points[(index + 1) % count]
-            let cut = min(radius, distance(corner, previous) / 2, distance(corner, next) / 2)
-            let toPrevious = unitVector(from: corner, to: previous)
-            let toNext = unitVector(from: corner, to: next)
-            path.addLine(to: CGPoint(x: corner.x + toPrevious.x * cut, y: corner.y + toPrevious.y * cut))
-            path.addQuadCurve(
-                to: CGPoint(x: corner.x + toNext.x * cut, y: corner.y + toNext.y * cut),
-                control: corner
-            )
+        for index in 1..<points.count {
+            let next = points[(index + 1) % points.count]
+            path.addArc(tangent1End: points[index], tangent2End: next, radius: vertices[index].radius * side)
         }
+        path.addLine(to: points[0])
         path.closeSubpath()
         return path
     }
@@ -62,18 +56,6 @@ public enum CursorShape {
     /// The box the shape occupies at a given cursor scale.
     public static func bounds(size: CGFloat, origin: CGPoint = .zero) -> CGRect {
         path(size: size, origin: origin).boundingBoxOfPath
-    }
-
-    private static func distance(_ a: CGPoint, _ b: CGPoint) -> CGFloat {
-        hypot(b.x - a.x, b.y - a.y)
-    }
-
-    private static func unitVector(from a: CGPoint, to b: CGPoint) -> CGPoint {
-        let dx = b.x - a.x
-        let dy = b.y - a.y
-        let length = hypot(dx, dy)
-        guard length > 0 else { return .zero }
-        return CGPoint(x: dx / length, y: dy / length)
     }
 }
 

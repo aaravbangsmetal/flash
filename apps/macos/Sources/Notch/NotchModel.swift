@@ -39,10 +39,16 @@ public final class NotchModel {
     public var answer: String = ""
     /// The user's turn, shown at the top of the card. Empty hides the line.
     public var request: String = ""
-    /// The route line in the card footer. Empty hides it.
+    /// The route the coordinator reports. The card no longer shows it: the
+    /// brain is a setting, not part of the task (docs/design.md › The notch).
     public var route: String = ""
-    /// 0...1 measured voice level; nil draws a resting wave.
-    public var voiceLevel: Double?
+    /// 0...1 measured voice level; nil means no audio. Every publish, even
+    /// of an equal value, pushes one sample into `levelHistory`.
+    public var voiceLevel: Double? {
+        didSet { levelHistory.push(voiceLevel) }
+    }
+    /// The level bars' rolling history, newest first.
+    public private(set) var levelHistory = LevelHistory()
     public private(set) var pendingConfirm: NotchConfirm?
     /// True while the pending question is shown at its target instead of in
     /// the notch card, which then keeps showing the current state.
@@ -124,6 +130,7 @@ public final class NotchModel {
                 answer = ""
                 request = ""
                 route = ""
+                voiceLevel = nil
             }
         }
         onPresentationChange?()

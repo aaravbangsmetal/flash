@@ -91,20 +91,12 @@ public struct OnboardingView<PermissionsStep: View, BrainStep: View>: View {
 
     private var welcomeContent: some View {
         VStack(alignment: .leading, spacing: Tokens.Spacing.l) {
-            HStack(alignment: .center, spacing: Tokens.Spacing.l) {
-                Image(systemName: "sparkles")
-                    .font(.largeTitle)
-                    .foregroundStyle(.tint)
-                    .padding(Tokens.Spacing.l)
-                    .glassEffect(in: RoundedRectangle(cornerRadius: Tokens.Layout.cardRadius, style: .continuous))
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
-                    Text("Flash lives in your notch")
-                        .font(.title3)
-                    Text("It appears at the top of the screen when you start a session, and gets out of your way when you're done.")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                }
+            VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
+                Text("Flash lives in your notch")
+                    .font(.title3)
+                Text("It appears at the top of the screen when you start a session, and gets out of your way when you're done.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
             }
             Text("Tap ⌃⌥ any time to start. Say what you want, and Flash does it on your Mac: opening apps, writing text, pointing at things.")
                 .font(.body)
