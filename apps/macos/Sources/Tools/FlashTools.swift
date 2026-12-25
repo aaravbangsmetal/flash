@@ -12,10 +12,10 @@ public enum FlashTools {
     /// Deletes every screenshot taken in this process. The coordinator should
     /// call this when a session ends (docs/protocol.md › screen.shot).
     public static func cleanUpTemporaryFiles() {
+        // Stores stay registered so the next session's screenshots are cleaned too.
         for store in screenshotStores {
             store.cleanup()
         }
-        screenshotStores.removeAll()
     }
 
     public static func registerAll(
