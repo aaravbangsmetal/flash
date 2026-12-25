@@ -1,65 +1,59 @@
 import CoreGraphics
 import Design
 import Foundation
+import Shared
 
-/// Flash's own pointer shape: a small rounded dart whose tip sits at the
-/// origin, so placing it at a target puts the tip exactly on the point. It is
-/// deliberately asymmetric and rounder than the system pointer.
+/// Flash's own arrow pointer: a sharp tip, a straight left edge, a long
+/// diagonal to the wing and an angled tail. The tip is the hotspot and sits
+/// exactly at `origin`, so drawing the pointer at a target puts the tip on the
+/// target point. Every corner except the tip is softened slightly.
 public enum CursorShape {
-    /// Vertices in a unit box, clockwise from the tip.
-    private static let vertices: [CGPoint] = [
-        CGPoint(x: 0.02, y: 0.02),
-        CGPoint(x: 0.92, y: 0.42),
-        CGPoint(x: 0.55, y: 0.58),
-        CGPoint(x: 0.68, y: 0.96),
-        CGPoint(x: 0.36, y: 0.66),
+    /// Vertices in a unit box whose height is the pointer size, clockwise
+    /// from the tip (y grows downward).
+    static let vertices: [CGPoint] = [
+        CGPoint(x: 0, y: 0),          // tip: the hotspot
+        CGPoint(x: 0, y: 0.80),       // foot of the straight left edge
+        CGPoint(x: 0.215, y: 0.615),  // base meets the tail
+        CGPoint(x: 0.355, y: 0.94),   // tail, outer corner
+        CGPoint(x: 0.47, y: 0.89),    // tail, end
+        CGPoint(x: 0.335, y: 0.575),  // tail meets the wing's base
+        CGPoint(x: 0.60, y: 0.575),   // wing
     ]
 
-    /// Rounded corners as a fraction of the shape's size.
-    private static let cornerRatio: CGFloat = 0.16
+    /// Softening for every corner but the tip, as a fraction of the size.
+    private static let cornerRatio: CGFloat = 0.035
 
-    /// The outline in local points, with `size` the box the shape fits in.
+    /// The hotspot for a pointer drawn at `origin`: the tip itself.
+    public static func hotspot(origin: CGPoint = .zero) -> CGPoint {
+        origin
+    }
+
+    /// The pointer outline in local points; `size` is its height.
     public static func path(size: CGFloat, origin: CGPoint = .zero) -> CGPath {
         let side = max(size, 0)
+        let path = CGMutablePath()
+        guard side > 0 else { return path }
         let points = vertices.map { vertex in
             CGPoint(x: origin.x + vertex.x * side, y: origin.y + vertex.y * side)
         }
-        guard side > 0, points.count >= 3 else {
-            return CGMutablePath()
-        }
-        let radius = side * cornerRatio
         let count = points.count
+        let radius = side * cornerRatio
 
-        // Each corner becomes a quad curve between two points cut back along
-        // its edges, staying inside the polygon.
-        var entry: [CGPoint] = []
-        var exit: [CGPoint] = []
-        entry.reserveCapacity(count)
-        exit.reserveCapacity(count)
-        for index in 0..<count {
-            let previous = points[(index + count - 1) % count]
+        // The tip stays a true point. Each other corner becomes a short quad
+        // curve between two points cut back along its edges.
+        path.move(to: points[0])
+        for index in 1..<count {
+            let previous = points[index - 1]
             let corner = points[index]
             let next = points[(index + 1) % count]
+            let cut = min(radius, distance(corner, previous) / 2, distance(corner, next) / 2)
             let toPrevious = unitVector(from: corner, to: previous)
             let toNext = unitVector(from: corner, to: next)
-            let cut = min(
-                radius,
-                distance(corner, previous) / 2,
-                distance(corner, next) / 2
+            path.addLine(to: CGPoint(x: corner.x + toPrevious.x * cut, y: corner.y + toPrevious.y * cut))
+            path.addQuadCurve(
+                to: CGPoint(x: corner.x + toNext.x * cut, y: corner.y + toNext.y * cut),
+                control: corner
             )
-            entry.append(
-                CGPoint(x: corner.x + toPrevious.x * cut, y: corner.y + toPrevious.y * cut)
-            )
-            exit.append(
-                CGPoint(x: corner.x + toNext.x * cut, y: corner.y + toNext.y * cut)
-            )
-        }
-
-        let path = CGMutablePath()
-        path.move(to: exit[count - 1])
-        for index in 0..<count {
-            path.addLine(to: entry[index])
-            path.addQuadCurve(to: exit[index], control: points[index])
         }
         path.closeSubpath()
         return path
@@ -83,35 +77,67 @@ public enum CursorShape {
     }
 }
 
+/// The pointer's size: the system arrow's height where AppKit reports it,
+/// scaled by `cursor.systemScale` and the Look › cursor size setting, else the
+/// `cursor.size` token.
+public enum CursorMetrics {
+    public static func side(systemPointerHeight: CGFloat?, setting: CursorSize) -> CGFloat {
+        let base: CGFloat
+        if let height = systemPointerHeight, height.isFinite, height > 0 {
+            base = height * Tokens.Cursor.systemScale
+        } else {
+            base = Tokens.Cursor.size
+        }
+        return base * CursorMotion.cursorScale(for: setting)
+    }
+}
+
 /// Pure geometry for the five mark kinds.
 public enum MarkGeometry {
-    /// Arrow shaft and head from tail to tip.
+    /// Arrow shaft and filled head from tail to tip. The shaft stops at the
+    /// head's base so a round cap never pokes through the point.
+    public static func arrowParts(
+        from: CGPoint,
+        to: CGPoint,
+        headLength: CGFloat,
+        headAngleDegrees: CGFloat
+    ) -> (shaft: CGPath, head: CGPath) {
+        let dx = to.x - from.x
+        let dy = to.y - from.y
+        let distance = hypot(dx, dy)
+        let shaft = CGMutablePath()
+        let head = CGMutablePath()
+        guard distance > 0 else { return (shaft, head) }
+        let ux = dx / distance
+        let uy = dy / distance
+        let length = min(headLength, distance)
+        let angle = headAngleDegrees * .pi / 180
+        let halfWidth = length * CGFloat(tan(angle))
+        let baseX = to.x - ux * length
+        let baseY = to.y - uy * length
+        let left = CGPoint(x: baseX - uy * halfWidth, y: baseY + ux * halfWidth)
+        let right = CGPoint(x: baseX + uy * halfWidth, y: baseY - ux * halfWidth)
+
+        shaft.move(to: from)
+        shaft.addLine(to: CGPoint(x: baseX, y: baseY))
+        head.move(to: to)
+        head.addLine(to: left)
+        head.addLine(to: right)
+        head.closeSubpath()
+        return (shaft, head)
+    }
+
+    /// The whole arrow as one path: shaft plus head.
     public static func arrowPath(
         from: CGPoint,
         to: CGPoint,
         headLength: CGFloat,
         headAngleDegrees: CGFloat
     ) -> CGPath {
-        let dx = to.x - from.x
-        let dy = to.y - from.y
-        let distance = hypot(dx, dy)
+        let parts = arrowParts(from: from, to: to, headLength: headLength, headAngleDegrees: headAngleDegrees)
         let path = CGMutablePath()
-        guard distance > 0 else { return path }
-        let ux = dx / distance
-        let uy = dy / distance
-        let head = min(headLength, distance)
-        let angle = headAngleDegrees * .pi / 180
-        let halfWidth = head * CGFloat(tan(angle))
-        let baseX = to.x - ux * head
-        let baseY = to.y - uy * head
-        let left = CGPoint(x: baseX - uy * halfWidth, y: baseY + ux * halfWidth)
-        let right = CGPoint(x: baseX + uy * halfWidth, y: baseY - ux * halfWidth)
-
-        path.move(to: from)
-        path.addLine(to: to)
-        path.move(to: left)
-        path.addLine(to: to)
-        path.addLine(to: right)
+        path.addPath(parts.shaft)
+        path.addPath(parts.head)
         return path
     }
 

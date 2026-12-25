@@ -16,6 +16,8 @@ enum OverlayChecks {
         registry.add("overlay.geometry") { try checkGeometry() }
         registry.add("overlay.motion") { try checkMotion() }
         registry.add("overlay.shapes") { try checkShapes() }
+        registry.add("overlay.pointer-hotspot") { try checkPointerHotspot() }
+        registry.add("overlay.edge-clamping") { try checkEdgeClamping() }
         registry.add("overlay.marks") { try checkMarks() }
         registry.add("overlay.text") { try checkText() }
         registry.add("overlay.cursor-and-ripple") { try checkCursorAndRipple() }
@@ -28,6 +30,15 @@ enum OverlayChecks {
         }
         registry.addSurface("overlay-text") {
             AnyView(OverlayPreviewView(mode: .text))
+        }
+        registry.addSurface("overlay-edges") {
+            AnyView(OverlayPreviewView(mode: .edges))
+        }
+        registry.addSurface(
+            "overlay-pointer",
+            size: CGSize(width: Tokens.Notch.cardWidth * 2, height: Tokens.Notch.cardWidth / 2)
+        ) {
+            AnyView(CursorPointerPreview())
         }
     }
 
@@ -323,29 +334,21 @@ enum OverlayChecks {
             frame: CGRect(x: 0, y: 0, width: 408, height: 420),
             scale: 2
         )
-        let label = OverlayLayout.labelOrigin(
+        let side = Tokens.Cursor.size
+        let labelSize = CGSize(width: 90, height: 24)
+        let label = OverlayLayout.labelFrame(
             cursor: CGPoint(x: 100, y: 100),
-            on: screen,
-            cursorSize: .medium
+            cursorSide: side,
+            labelSize: labelSize,
+            on: screen
         )
         try expect(
-            label == CGPoint(x: 100 + Tokens.Cursor.size + Tokens.Cursor.labelGap, y: 100),
-            "label sits beside the cursor: \(label)"
+            label.origin == CGPoint(x: 100 + side + Tokens.Cursor.labelGap, y: 100 + side / 2 - 12),
+            "label sits beside the cursor, centred on its body: \(label)"
         )
-        let textOrigin = OverlayLayout.textOrigin(anchor: CGPoint(x: 50, y: 50), on: screen)
-        try expect(
-            textOrigin == CGPoint(x: 62, y: 62),
-            "text card sits just inside its anchor: \(textOrigin)"
-        )
-        let clamped = OverlayLayout.textOrigin(anchor: CGPoint(x: 400, y: 415), on: screen)
-        try expect(
-            clamped.x == screen.frame.width - Tokens.Marks.textWidth - Tokens.Spacing.l,
-            "text card clamps at the right edge: \(clamped)"
-        )
-        try expect(
-            clamped.y == screen.frame.height - Tokens.Spacing.l,
-            "text card clamps at the bottom edge: \(clamped)"
-        )
+        let cardSize = CGSize(width: Tokens.Marks.textWidth, height: 60)
+        let text = OverlayLayout.textFrame(anchor: CGPoint(x: 50, y: 50), cardSize: cardSize, on: screen)
+        try expect(text.origin == CGPoint(x: 62, y: 62), "text card sits just past its anchor: \(text)")
 
         // A second display at a non-zero origin converts the same way.
         let second = OverlayScreen(
@@ -353,14 +356,126 @@ enum OverlayChecks {
             frame: CGRect(x: 1440, y: 0, width: 1280, height: 800),
             scale: 1
         )
-        let secondLabel = OverlayLayout.labelOrigin(
+        let secondLabel = OverlayLayout.labelFrame(
             cursor: CGPoint(x: 1540, y: 100),
-            on: second,
-            cursorSize: .medium
+            cursorSide: side,
+            labelSize: labelSize,
+            on: second
         )
         try expect(secondLabel == label, "label placement is per screen: \(secondLabel)")
-        let secondText = OverlayLayout.textOrigin(anchor: CGPoint(x: 1490, y: 50), on: second)
-        try expect(secondText == textOrigin, "text placement is per screen: \(secondText)")
+        let secondText = OverlayLayout.textFrame(
+            anchor: CGPoint(x: 1490, y: 50),
+            cardSize: cardSize,
+            on: second
+        )
+        try expect(secondText == text, "text placement is per screen: \(secondText)")
+    }
+
+    /// The pointer's tip is the hotspot: the path's top-left extreme is the
+    /// origin it is drawn at, and the point just inside the tip is filled.
+    private static func checkPointerHotspot() throws {
+        for side in [Tokens.Cursor.size, Tokens.Cursor.size * Tokens.Cursor.largeScale, 64] {
+            for origin in [CGPoint.zero, CGPoint(x: 312.5, y: 87.25), CGPoint(x: -40, y: 1200)] {
+                let path = CursorShape.path(size: side, origin: origin)
+                let bounds = path.boundingBoxOfPath
+                try expect(
+                    abs(bounds.minX - origin.x) < 0.0001 && abs(bounds.minY - origin.y) < 0.0001,
+                    "tip must be the top-left extreme at \(origin): \(bounds)"
+                )
+                try expect(CursorShape.hotspot(origin: origin) == origin, "hotspot is the origin")
+                try expect(
+                    path.contains(CGPoint(x: origin.x + side * 0.02, y: origin.y + side * 0.06)),
+                    "the area just inside the tip is filled"
+                )
+                try expect(
+                    !path.contains(CGPoint(x: origin.x + side * 0.05, y: origin.y + side * 0.01)),
+                    "the tip is sharp: right of the tip is empty"
+                )
+                try expect(
+                    path.contains(CGPoint(x: origin.x + side * 0.01, y: origin.y + side * 0.7)),
+                    "the left edge runs straight down from the tip"
+                )
+                try expect(bounds.height > bounds.width * 1.3, "an arrow is taller than it is wide: \(bounds)")
+            }
+        }
+        try expect(
+            CursorMetrics.side(systemPointerHeight: nil, setting: .medium) == Tokens.Cursor.size,
+            "without a system size the token is used"
+        )
+        try expect(
+            CursorMetrics.side(systemPointerHeight: 30, setting: .large)
+                == 30 * Tokens.Cursor.systemScale * Tokens.Cursor.largeScale,
+            "the system pointer size scales by the token and setting"
+        )
+        try expect(
+            CursorMetrics.side(systemPointerHeight: CGFloat.nan, setting: .small)
+                == Tokens.Cursor.size * Tokens.Cursor.smallScale,
+            "a bad system size falls back to the token"
+        )
+    }
+
+    /// #17: labels and text cards stay fully on screen at every edge, using
+    /// their measured size, and stay below the menu bar and notch.
+    private static func checkEdgeClamping() throws {
+        let screen = OverlayScreen(
+            displayID: 1,
+            frame: CGRect(x: 0, y: 0, width: 1470, height: 956),
+            scale: 2,
+            visibleFrame: CGRect(x: 0, y: 33, width: 1470, height: 844)
+        )
+        let label = CGSize(width: 140, height: 26)
+        let side = Tokens.Cursor.size
+        let labelArea = OverlayLayout.safeArea(on: screen, inset: Tokens.Spacing.s)
+        let cardArea = OverlayLayout.safeArea(on: screen, inset: Tokens.Spacing.m)
+        let anchors = [
+            CGPoint(x: 735, y: 0),       // top, under the notch
+            CGPoint(x: 735, y: 955),     // bottom, over the Dock
+            CGPoint(x: 0, y: 400),       // left
+            CGPoint(x: 1469, y: 400),    // right
+            CGPoint(x: 1469, y: 955),    // bottom-right corner
+            CGPoint(x: 0, y: 0),         // top-left corner
+        ]
+        for anchor in anchors {
+            let frame = OverlayLayout.labelFrame(cursor: anchor, cursorSide: side, labelSize: label, on: screen)
+            try expect(labelArea.contains(frame), "label at \(anchor) is off screen: \(frame)")
+            try expect(frame.size == label, "label keeps its measured size")
+            for height in [40, 220, 600] as [CGFloat] {
+                let size = CGSize(width: Tokens.Marks.textWidth, height: height)
+                let card = OverlayLayout.textFrame(anchor: anchor, cardSize: size, on: screen)
+                try expect(cardArea.contains(card), "card \(height) at \(anchor) is off screen: \(card)")
+            }
+        }
+        // Near the right edge the label flips to the cursor's left instead of
+        // covering it.
+        let flipped = OverlayLayout.labelFrame(
+            cursor: CGPoint(x: 1400, y: 400),
+            cursorSide: side,
+            labelSize: label,
+            on: screen
+        )
+        try expect(flipped.maxX <= 1400, "label flips left of the cursor: \(flipped)")
+        // Near the bottom a card goes above its anchor.
+        let above = OverlayLayout.textFrame(
+            anchor: CGPoint(x: 300, y: 860),
+            cardSize: CGSize(width: Tokens.Marks.textWidth, height: 120),
+            on: screen
+        )
+        try expect(above.maxY <= 860, "card moves above an anchor near the bottom: \(above)")
+        // A card taller than the screen keeps its top in view.
+        let tall = OverlayLayout.textFrame(
+            anchor: CGPoint(x: 300, y: 500),
+            cardSize: CGSize(width: Tokens.Marks.textWidth, height: 2_000),
+            on: screen
+        )
+        try expect(tall.minY == cardArea.minY, "an oversized card starts at the top: \(tall)")
+        // A visible frame outside the screen falls back to the whole screen.
+        let odd = OverlayScreen(
+            displayID: 9,
+            frame: CGRect(x: 0, y: 0, width: 800, height: 600),
+            scale: 1,
+            visibleFrame: CGRect(x: 5_000, y: 0, width: 10, height: 10)
+        )
+        try expect(odd.visibleFrame == odd.frame, "a bad visible frame falls back: \(odd.visibleFrame)")
     }
 
     // MARK: Marks
