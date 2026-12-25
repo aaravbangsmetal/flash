@@ -1,0 +1,41 @@
+#!/bin/sh
+# Builds a universal release Flash.app into dist/ for .github/workflows/release.yml.
+#   scripts/package <version> <build>
+# Signs with $FLASH_SIGN_IDENTITY when set, otherwise ad hoc.
+set -eu
+cd "$(dirname "$0")/.."
+
+if [ $# -ne 2 ]; then
+  echo "usage: scripts/package <version> <build>" >&2
+  exit 2
+fi
+version=$1
+build=$2
+
+# release.yml calls this script without adding the target first, so make sure
+# the second slice's standard library is present. This is a no-op when it is.
+if command -v rustup >/dev/null 2>&1; then
+  if ! rustup target list --installed | grep -q '^x86_64-apple-darwin$'; then
+    rustup target add x86_64-apple-darwin
+  fi
+fi
+
+# A static library per architecture, then one universal archive the app links.
+cargo build -p flash-core --release --target aarch64-apple-darwin
+cargo build -p flash-core --release --target x86_64-apple-darwin
+universal="$PWD/target/universal-apple-darwin/release"
+mkdir -p "$universal"
+lipo -create \
+  target/aarch64-apple-darwin/release/libflash_core.a \
+  target/x86_64-apple-darwin/release/libflash_core.a \
+  -output "$universal/libflash_core.a"
+
+# The app binary must be universal too so it can link the universal library.
+FLASH_CORE_LIB_DIR="$universal" swift build --package-path apps/macos \
+  -c release --arch arm64 --arch x86_64
+bin=$(FLASH_CORE_LIB_DIR="$universal" swift build --package-path apps/macos \
+  -c release --arch arm64 --arch x86_64 --show-bin-path)
+
+scripts/bundle dist/Flash.app "$bin/FlashApp" \
+  io.github.aaravbangsmetal.flash "$version" "$build"
+echo "package: architectures: $(lipo -archs dist/Flash.app/Contents/MacOS/Flash)"
