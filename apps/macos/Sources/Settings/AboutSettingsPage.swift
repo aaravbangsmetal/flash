@@ -17,18 +17,13 @@ public struct AboutSettingsPage: View {
     public var body: some View {
         Form {
             Section {
-                HStack(spacing: Tokens.Spacing.l) {
-                    Image(systemName: "sparkles")
-                        .font(.largeTitle)
-                        .foregroundStyle(.tint)
-                        .accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
-                        Text("Flash")
-                            .font(.title2)
-                        Text("Version \(appInfo.version) (\(appInfo.build))")
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
-                    }
+                VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
+                    Text("Flash")
+                        .font(.title2)
+                        .fontWeight(.semibold)
+                    Text("Version \(appInfo.version) (\(appInfo.build))")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
                 }
                 .padding(.vertical, Tokens.Spacing.s)
             }

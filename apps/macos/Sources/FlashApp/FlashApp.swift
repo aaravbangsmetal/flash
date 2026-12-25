@@ -27,7 +27,9 @@ struct FlashApp: App {
             }
             .keyboardShortcut("q")
         } label: {
-            Image(systemName: "sparkles")
+            // The product's name as plain text: no glyph or mark, still a
+            // visible, clickable item that VoiceOver reads as "Flash".
+            Text("Flash")
                 .background(SettingsOpener(coordinator: coordinator))
         }
         .menuBarExtraStyle(.menu)
