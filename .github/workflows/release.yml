@@ -1,9 +1,13 @@
 name: release
 
-# Push a tag like v0.1.0 to build a draft GitHub release. See docs/release.md.
+# Push a tag like v0.1.0 to build a draft GitHub release with the zip, its
+# SHA-256 and the Sparkle appcast (docs/release.md). Publishing the release
+# moves the appcast feed branch to that release's appcast.
 on:
   push:
     tags: ['v*.*.*']
+  release:
+    types: [published]
 
 permissions:
   contents: write
@@ -14,6 +18,7 @@ concurrency:
 
 jobs:
   release:
+    if: github.event_name == 'push'
     runs-on: macos-26
     timeout-minutes: 60
     env:
@@ -58,33 +63,6 @@ jobs:
           identity=$(security find-identity -v -p codesigning "$keychain" | awk -F'"' '/Developer ID Application/ {print $2; exit}')
           echo "FLASH_SIGN_IDENTITY=$identity" >> "$GITHUB_ENV"
 
-      # scripts/package (added in P0.2) builds a universal Flash.app into
-      # dist/, signed with $FLASH_SIGN_IDENTITY or ad-hoc when it is unset.
-      - name: Build Flash.app
-        run: scripts/package "${{ steps.version.outputs.version }}" "${{ github.run_number }}"
-
-      - name: Notarize
-        if: env.HAS_SIGNING == 'true'
-        env:
-          NOTARY_APPLE_ID: ${{ secrets.NOTARY_APPLE_ID }}
-          NOTARY_TEAM_ID: ${{ secrets.NOTARY_TEAM_ID }}
-          NOTARY_PASSWORD: ${{ secrets.NOTARY_PASSWORD }}
-        run: |
-          set -eu
-          ditto -c -k --keepParent dist/Flash.app "$RUNNER_TEMP/notarize.zip"
-          xcrun notarytool submit "$RUNNER_TEMP/notarize.zip" \
-            --apple-id "$NOTARY_APPLE_ID" --team-id "$NOTARY_TEAM_ID" --password "$NOTARY_PASSWORD" --wait
-          xcrun stapler staple dist/Flash.app
-
-      - name: Zip and checksum
-        id: artifact
-        run: |
-          set -eu
-          name="Flash-${{ steps.version.outputs.version }}.zip"
-          ditto -c -k --keepParent dist/Flash.app "dist/$name"
-          (cd dist && shasum -a 256 "$name" > "$name.sha256")
-          echo "name=$name" >> "$GITHUB_OUTPUT"
-
       - name: Release notes
         run: |
           set -eu
@@ -97,16 +75,76 @@ jobs:
             scripts/release-notes "${{ steps.version.outputs.previous }}" "${{ steps.version.outputs.tag }}"
           } > "$RUNNER_TEMP/notes.md"
 
+      # scripts/package builds an arm64 Flash.app into dist/ (D20), signs it
+      # with $FLASH_SIGN_IDENTITY, notarises and staples it when the notary
+      # secrets are set (ad-hoc otherwise), and writes the zip, checksum and
+      # Sparkle appcast. The updater is turned on only for signed builds that
+      # also have the Sparkle public key.
+      - name: Build Flash.app
+        env:
+          NOTARY_APPLE_ID: ${{ secrets.NOTARY_APPLE_ID }}
+          NOTARY_TEAM_ID: ${{ secrets.NOTARY_TEAM_ID }}
+          NOTARY_PASSWORD: ${{ secrets.NOTARY_PASSWORD }}
+          SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
+          SPARKLE_PUBLIC_ED_KEY: ${{ vars.SPARKLE_PUBLIC_ED_KEY }}
+          FLASH_RELEASE_NOTES: ${{ runner.temp }}/notes.md
+        run: |
+          set -eu
+          export FLASH_REPOSITORY="$GITHUB_REPOSITORY"
+          export FLASH_DOWNLOAD_URL_BASE="https://github.com/${GITHUB_REPOSITORY}/releases/download/${{ steps.version.outputs.tag }}/"
+          if [ "$HAS_SIGNING" = "true" ] && [ -n "${SPARKLE_PUBLIC_ED_KEY:-}" ] && [ -n "${SPARKLE_ED_PRIVATE_KEY:-}" ]; then
+            export FLASH_FEED_URL="https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/appcast/appcast.xml"
+            export FLASH_PUBLIC_ED_KEY="$SPARKLE_PUBLIC_ED_KEY"
+          fi
+          scripts/package "${{ steps.version.outputs.version }}" "${{ github.run_number }}"
+
       - name: Draft the release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -eu
+          tag="${{ steps.version.outputs.tag }}"
+          version="${{ steps.version.outputs.version }}"
+          name="Flash-${version}.zip"
           prerelease=""
           [ "${{ steps.version.outputs.prerelease }}" = "true" ] && prerelease="--prerelease"
-          gh release create "${{ steps.version.outputs.tag }}" \
+          gh release create "$tag" \
             --draft $prerelease \
-            --title "Flash ${{ steps.version.outputs.version }}" \
+            --title "Flash ${version}" \
             --notes-file "$RUNNER_TEMP/notes.md" \
-            "dist/${{ steps.artifact.outputs.name }}" \
-            "dist/${{ steps.artifact.outputs.name }}.sha256"
+            "dist/$name" \
+            "dist/$name.sha256" \
+            "dist/appcast.xml"
+
+  # Publishing the draft points the stable Sparkle feed branch at that
+  # release's appcast. Drafts and unpublished builds never reach the feed.
+  feed:
+    if: github.event_name == 'release'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: true
+
+      - name: Publish appcast feed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          tag="${{ github.event.release.tag_name }}"
+          mkdir -p "$RUNNER_TEMP/feed"
+          gh release download "$tag" --pattern appcast.xml --dir "$RUNNER_TEMP/feed"
+          if git fetch -q origin appcast; then
+            git checkout -q -B appcast origin/appcast
+          else
+            git checkout -q --orphan appcast
+            git rm -rfq .
+          fi
+          cp "$RUNNER_TEMP/feed/appcast.xml" appcast.xml
+          git add appcast.xml
+          git -c user.name="github-actions[bot]" \
+            -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -q -m "chore(release): publish appcast for $tag"
+          git push -q origin appcast

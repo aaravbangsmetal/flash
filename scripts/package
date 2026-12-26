@@ -1,7 +1,21 @@
 #!/bin/sh
-# Builds a universal release Flash.app into dist/ for .github/workflows/release.yml.
+# Builds a release Flash.app into dist/ for .github/workflows/release.yml.
 #   scripts/package <version> <build>
-# Signs with $FLASH_SIGN_IDENTITY when set, otherwise ad hoc.
+# Releases are arm64-only (docs/decisions.md › D20): Xcode 27 deprecates the
+# x86_64 slice for Flash's macOS 26 deployment target, and macOS 26 is the last
+# release for Intel Macs.
+# Signs with $FLASH_SIGN_IDENTITY when set and notarises and staples when the
+# notary secrets are set too; otherwise it ad-hoc signs and says so. Writes
+# dist/Flash-<version>.zip, its .sha256 and the Sparkle dist/appcast.xml.
+#
+# Environment:
+#   FLASH_SIGN_IDENTITY      Developer ID Application identity
+#   NOTARY_APPLE_ID, NOTARY_TEAM_ID, NOTARY_PASSWORD   notarytool credentials
+#   FLASH_FEED_URL, FLASH_PUBLIC_ED_KEY   enable the updater in Info.plist
+#   SPARKLE_ED_PRIVATE_KEY (or FLASH_ED_KEY_FILE)   signs the appcast archive
+#   FLASH_RELEASE_NOTES      markdown file embedded as the appcast release notes
+#   FLASH_DOWNLOAD_URL_BASE  URL prefix for the zip (default: this tag's release)
+#   FLASH_REPOSITORY         owner/repo for links (default: aaravbangsmetal/flash)
 set -eu
 cd "$(dirname "$0")/.."
 
@@ -12,30 +26,136 @@ fi
 version=$1
 build=$2
 
-# release.yml calls this script without adding the target first, so make sure
-# the second slice's standard library is present. This is a no-op when it is.
-if command -v rustup >/dev/null 2>&1; then
-  if ! rustup target list --installed | grep -q '^x86_64-apple-darwin$'; then
-    rustup target add x86_64-apple-darwin
-  fi
-fi
+repo=${FLASH_REPOSITORY:-aaravbangsmetal/flash}
+tag="v$version"
+download_base=${FLASH_DOWNLOAD_URL_BASE:-"https://github.com/$repo/releases/download/$tag/"}
+case "$download_base" in
+  */) ;;
+  *) download_base="$download_base/" ;;
+esac
 
-# A static library per architecture, then one universal archive the app links.
+echo "package: building flash-core for aarch64-apple-darwin"
 cargo build -p flash-core --release --target aarch64-apple-darwin
-cargo build -p flash-core --release --target x86_64-apple-darwin
-universal="$PWD/target/universal-apple-darwin/release"
-mkdir -p "$universal"
-lipo -create \
-  target/aarch64-apple-darwin/release/libflash_core.a \
-  target/x86_64-apple-darwin/release/libflash_core.a \
-  -output "$universal/libflash_core.a"
+core_dir="$PWD/target/aarch64-apple-darwin/release"
 
-# The app binary must be universal too so it can link the universal library.
-FLASH_CORE_LIB_DIR="$universal" swift build --package-path apps/macos \
-  -c release --arch arm64 --arch x86_64
-bin=$(FLASH_CORE_LIB_DIR="$universal" swift build --package-path apps/macos \
-  -c release --arch arm64 --arch x86_64 --show-bin-path)
+echo "package: building FlashApp for arm64"
+FLASH_CORE_LIB_DIR="$core_dir" swift build --package-path apps/macos -c release --arch arm64
+bin=$(FLASH_CORE_LIB_DIR="$core_dir" swift build --package-path apps/macos \
+  -c release --arch arm64 --show-bin-path)
 
 scripts/bundle dist/Flash.app "$bin/FlashApp" \
   io.github.aaravbangsmetal.flash "$version" "$build"
-echo "package: architectures: $(lipo -archs dist/Flash.app/Contents/MacOS/Flash)"
+
+archs=$(lipo -archs dist/Flash.app/Contents/MacOS/Flash)
+echo "package: architectures: $archs"
+if [ "$archs" != "arm64" ]; then
+  echo "package: expected an arm64-only binary, got: $archs" >&2
+  exit 1
+fi
+
+signed=no
+notarised=no
+if [ -n "${FLASH_SIGN_IDENTITY:-}" ]; then
+  signed=yes
+  if [ -n "${NOTARY_APPLE_ID:-}" ] && [ -n "${NOTARY_TEAM_ID:-}" ] && [ -n "${NOTARY_PASSWORD:-}" ]; then
+    echo "package: notarising dist/Flash.app"
+    mkdir -p dist
+    ditto -c -k --keepParent dist/Flash.app dist/.notarize.zip
+    xcrun notarytool submit dist/.notarize.zip \
+      --apple-id "$NOTARY_APPLE_ID" \
+      --team-id "$NOTARY_TEAM_ID" \
+      --password "$NOTARY_PASSWORD" \
+      --wait
+    rm -f dist/.notarize.zip
+    xcrun stapler staple dist/Flash.app
+    xcrun stapler validate dist/Flash.app
+    notarised=yes
+  else
+    echo "package: notarisation skipped: NOTARY_APPLE_ID, NOTARY_TEAM_ID and NOTARY_PASSWORD are not all set"
+  fi
+else
+  echo "package: signing skipped: FLASH_SIGN_IDENTITY is not set; building an ad-hoc signed app"
+fi
+
+name="Flash-$version.zip"
+rm -f "dist/$name" "dist/$name.sha256" dist/appcast.xml
+ditto -c -k --keepParent dist/Flash.app "dist/$name"
+(cd dist && shasum -a 256 "$name" > "$name.sha256")
+
+# Sign the archive when a Sparkle EdDSA private key is configured. The key is
+# never written into the repository or the bundle; it only signs this zip.
+signed_attrs=""
+if [ -n "${FLASH_ED_KEY_FILE:-}" ] || [ -n "${SPARKLE_ED_PRIVATE_KEY:-}" ]; then
+  sign_update=$(find apps/macos/.build/artifacts -type f -name sign_update 2>/dev/null | head -n 1 || true)
+  if [ -z "$sign_update" ]; then
+    echo "package: Sparkle's sign_update was not found under apps/macos/.build/artifacts" >&2
+    exit 1
+  fi
+  if [ -n "${FLASH_ED_KEY_FILE:-}" ]; then
+    signed_attrs=$("$sign_update" --ed-key-file "$FLASH_ED_KEY_FILE" "dist/$name")
+  else
+    signed_attrs=$(printf '%s\n' "$SPARKLE_ED_PRIVATE_KEY" | "$sign_update" --ed-key-file - "dist/$name")
+  fi
+  echo "package: signed dist/$name with the Sparkle EdDSA key"
+else
+  echo "package: appcast has no EdDSA signature: set SPARKLE_ED_PRIVATE_KEY or FLASH_ED_KEY_FILE"
+fi
+
+# Release notes become the item's description. Sparkle shows HTML, so turn the
+# small markdown that scripts/release-notes writes into headings, lists and
+# paragraphs.
+notes_html=""
+if [ -n "${FLASH_RELEASE_NOTES:-}" ] && [ -f "$FLASH_RELEASE_NOTES" ]; then
+  notes_html=$(awk '
+    function esc(s) { gsub(/&/, "\\&amp;", s); gsub(/</, "\\&lt;", s); gsub(/>/, "\\&gt;", s); return s }
+    /^### / { if (list) { print "</ul>"; list = 0 } print "<h3>" esc(substr($0, 5)) "</h3>"; next }
+    /^- / { if (!list) { print "<ul>"; list = 1 } print "<li>" esc(substr($0, 3)) "</li>"; next }
+    /^[[:space:]]*$/ { if (list) { print "</ul>"; list = 0 } next }
+    { if (list) { print "</ul>"; list = 0 } print "<p>" esc($0) "</p>" }
+    END { if (list) print "</ul>" }
+  ' "$FLASH_RELEASE_NOTES")
+  notes_html=$(printf '%s' "$notes_html" | sed 's/]]>/]]]]><![CDATA[>/g')
+fi
+
+# The beta channel carries 0.x previews and pre-releases; stable releases use
+# Sparkle's default channel. This matches UpdateChannelPolicy in the app.
+channel=""
+case "$version" in
+  0.*|*-*) channel=beta ;;
+esac
+
+{
+  printf '%s\n' '<?xml version="1.0" encoding="utf-8"?>'
+  printf '%s\n' '<rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" xmlns:dc="http://purl.org/dc/elements/1.1/">'
+  printf '%s\n' '  <channel>'
+  printf '%s\n' '    <title>Flash</title>'
+  printf '    <link>https://github.com/%s/releases</link>\n' "$repo"
+  printf '%s\n' '    <description>Flash updates</description>'
+  printf '%s\n' '    <language>en</language>'
+  printf '%s\n' '    <item>'
+  printf '      <title>Flash %s</title>\n' "$version"
+  printf '      <pubDate>%s</pubDate>\n' "$(LC_ALL=C date -u '+%a, %d %b %Y %H:%M:%S +0000')"
+  printf '      <link>https://github.com/%s/releases/tag/%s</link>\n' "$repo" "$tag"
+  printf '      <sparkle:version>%s</sparkle:version>\n' "$build"
+  printf '      <sparkle:shortVersionString>%s</sparkle:shortVersionString>\n' "$version"
+  if [ -n "$channel" ]; then
+    printf '      <sparkle:channel>%s</sparkle:channel>\n' "$channel"
+  fi
+  printf '%s\n' '      <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>'
+  printf '%s\n' '      <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>'
+  if [ -n "$notes_html" ]; then
+    printf '      <description><![CDATA[%s]]></description>\n' "$notes_html"
+  fi
+  printf '      <enclosure url="%sFlash-%s.zip" %s type="application/octet-stream"/>\n' \
+    "$download_base" "$version" "$signed_attrs"
+  printf '%s\n' '    </item>'
+  printf '%s\n' '  </channel>'
+  printf '%s\n' '</rss>'
+} > dist/appcast.xml
+if command -v xmllint >/dev/null 2>&1; then
+  xmllint --noout dist/appcast.xml
+fi
+
+echo "package: signed: $([ "$signed" = yes ] && printf '%s' "$FLASH_SIGN_IDENTITY" || printf 'no (ad-hoc)')"
+echo "package: notarised: $notarised"
+echo "package: dist/$name, dist/$name.sha256, dist/appcast.xml"
