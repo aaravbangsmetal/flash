@@ -1,3 +1,4 @@
+import Accessibility
 import Design
 import Shared
 import SwiftUI
@@ -8,6 +9,7 @@ import SwiftUI
 public struct BrainSetupPanel: View {
     private let model: BrainSetupModel
     @State private var showAllModels: Bool
+    @Environment(\.colorSchemeContrast) private var contrast
 
     public init(
         model: BrainSetupModel? = nil,
@@ -51,12 +53,18 @@ public struct BrainSetupPanel: View {
                 Section {
                     if model.hasStoredKey {
                         LabeledContent("API key") {
-                            Label("Saved in Keychain", systemImage: "checkmark.circle.fill")
-                                .foregroundStyle(.green)
+                            Label(
+                                SettingsAccessibility.keychainSaved,
+                                systemImage: "checkmark.circle.fill"
+                            )
+                            .foregroundStyle(contrast == .increased ? Color.primary : Color.green)
+                            .accessibilityElement(children: .ignore)
+                            .accessibilityLabel(SettingsAccessibility.keychainSaved)
                         }
                         Button("Remove Key", role: .destructive) {
                             model.removeKey()
                         }
+                        .accessibilityHint(SettingsAccessibility.removeKeyHint)
                     } else {
                         SecureField(
                             "API key",
@@ -73,11 +81,14 @@ public struct BrainSetupPanel: View {
                             model.apiKeyDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                                 || model.connection == .testing
                         )
+                        .accessibilityHint(SettingsAccessibility.saveKeyHint)
                     }
                     if let keyError = model.keyError {
                         Label(keyError, systemImage: "exclamationmark.triangle.fill")
-                            .foregroundStyle(.red)
+                            .foregroundStyle(contrast == .increased ? Color.primary : Color.red)
                             .font(.footnote)
+                            .accessibilityElement(children: .ignore)
+                            .accessibilityLabel(keyError)
                     }
                 } header: {
                     Text("API key")
@@ -94,11 +105,18 @@ public struct BrainSetupPanel: View {
                         if model.connection == .testing {
                             ProgressView()
                                 .controlSize(.small)
+                                .accessibilityHidden(true)
                         }
                         Text(model.connection == .testing ? "Testing…" : "Test Connection")
                     }
                 }
                 .disabled(model.connection == .testing || !model.canTestConnection)
+                .accessibilityLabel(
+                    model.connection == .testing
+                        ? SettingsAccessibility.testingConnectionLabel
+                        : SettingsAccessibility.testConnectionLabel
+                )
+                .accessibilityHint(SettingsAccessibility.testConnectionHint)
                 connectionStatus
             }
 
@@ -150,33 +168,32 @@ public struct BrainSetupPanel: View {
             if case .connected = connection {
                 showAllModels = true
             }
+            if let line = SettingsAccessibility.connectionAnnouncement(connection) {
+                AccessibilityNotification.Announcement(line).post()
+            }
         }
     }
 
     @ViewBuilder
     private var connectionStatus: some View {
+        let status = SettingsAccessibility.connectionStatus(model.connection)
         switch model.connection {
-        case .idle:
-            Text("Test the key to list the models this provider offers.")
+        case .idle, .testing:
+            Text(status)
                 .font(.footnote)
                 .foregroundStyle(.secondary)
-        case .testing:
-            Text("Checking the key with the provider…")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-        case .connected(let count):
-            Label(
-                count == 0
-                    ? "Connected, but the provider listed no models."
-                    : "Connected — \(count) model\(count == 1 ? "" : "s") available.",
-                systemImage: "checkmark.circle.fill"
-            )
-            .foregroundStyle(.green)
-            .font(.callout)
-        case .failed(let message):
-            Label(message, systemImage: "exclamationmark.triangle.fill")
-                .foregroundStyle(.red)
+        case .connected:
+            Label(status, systemImage: "checkmark.circle.fill")
+                .foregroundStyle(contrast == .increased ? Color.primary : Color.green)
                 .font(.callout)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(status)
+        case .failed:
+            Label(status, systemImage: "exclamationmark.triangle.fill")
+                .foregroundStyle(contrast == .increased ? Color.primary : Color.red)
+                .font(.callout)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(status)
         }
     }
 

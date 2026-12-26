@@ -1,3 +1,4 @@
+import Accessibility
 import Design
 import Shared
 import SwiftUI
@@ -9,6 +10,7 @@ public struct GeneralSettingsPage: View {
     private let launch: any LaunchAtLoginControlling
     @State private var launchAtLogin: Bool
     @State private var launchError: String?
+    @Environment(\.colorSchemeContrast) private var contrast
 
     public init(model: SettingsModel, launch: any LaunchAtLoginControlling) {
         self.model = model
@@ -21,7 +23,9 @@ public struct GeneralSettingsPage: View {
         Form {
             Section {
                 Picker("Start key", selection: $model.startKey) {
-                    Text("Control–Option (⌃⌥)").tag(StartKey.controlOption)
+                    Text("Control–Option (⌃⌥)")
+                        .tag(StartKey.controlOption)
+                        .accessibilityLabel(SettingsAccessibility.startKeyOption)
                 }
             } header: {
                 Text("Session")
@@ -44,7 +48,9 @@ public struct GeneralSettingsPage: View {
                 if let launchError {
                     Text(launchError)
                         .font(.footnote)
-                        .foregroundStyle(.red)
+                        .foregroundStyle(contrast == .increased ? Color.primary : Color.red)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(launchError)
                 }
             } header: {
                 Text("Launch")
@@ -60,6 +66,10 @@ public struct GeneralSettingsPage: View {
                     in: 1...60
                 )
                 .disabled(!model.sessionTimeoutEnabled)
+                .accessibilityLabel(SettingsAccessibility.sessionTimeoutLabel)
+                .accessibilityValue(
+                    SettingsAccessibility.minutesValue(model.sessionTimeoutMinutes)
+                )
             } header: {
                 Text("Sessions")
             } footer: {
@@ -67,5 +77,12 @@ public struct GeneralSettingsPage: View {
             }
         }
         .formStyle(.grouped)
+        .onChange(of: launchError) { _, error in
+            if let error {
+                AccessibilityNotification.Announcement(
+                    SettingsAccessibility.launchAtLoginFailure(error)
+                ).post()
+            }
+        }
     }
 }

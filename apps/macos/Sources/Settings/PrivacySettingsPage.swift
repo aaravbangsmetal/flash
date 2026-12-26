@@ -1,3 +1,4 @@
+import Accessibility
 import Design
 import Shared
 import SwiftUI
@@ -9,6 +10,7 @@ public struct PrivacySettingsPage: View {
     private let history: any HistoryClearing
     @State private var confirmingClear = false
     @State private var cleared = false
+    @Environment(\.colorSchemeContrast) private var contrast
 
     public init(model: SettingsModel, history: any HistoryClearing) {
         self.model = model
@@ -33,10 +35,16 @@ public struct PrivacySettingsPage: View {
                 Button("Clear History…", role: .destructive) {
                     confirmingClear = true
                 }
+                .accessibilityHint(SettingsAccessibility.clearHistoryHint)
                 if cleared {
-                    Label("History cleared.", systemImage: "checkmark.circle.fill")
-                        .foregroundStyle(.green)
-                        .font(.callout)
+                    Label(
+                        SettingsAccessibility.historyCleared,
+                        systemImage: "checkmark.circle.fill"
+                    )
+                    .foregroundStyle(contrast == .increased ? Color.primary : Color.green)
+                    .font(.callout)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(SettingsAccessibility.historyCleared)
                 }
             } header: {
                 Text("History")
@@ -61,6 +69,13 @@ public struct PrivacySettingsPage: View {
         .onChange(of: model.historyEnabled) { _, enabled in
             if !enabled {
                 cleared = false
+            }
+        }
+        .onChange(of: cleared) { _, isCleared in
+            if isCleared {
+                AccessibilityNotification.Announcement(
+                    SettingsAccessibility.historyCleared
+                ).post()
             }
         }
     }

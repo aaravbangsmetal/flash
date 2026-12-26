@@ -10,6 +10,7 @@ public struct VoiceSettingsPage: View {
     private let model: SettingsModel
     private let voices: [VoiceOption]
     @State private var provider: VoiceProviderModel
+    @Environment(\.colorSchemeContrast) private var contrast
 
     public init(
         model: SettingsModel,
@@ -37,11 +38,13 @@ public struct VoiceSettingsPage: View {
                         text: $provider.cloudBaseURL,
                         prompt: Text("Provider API address")
                     )
+                    .accessibilityLabel(SettingsAccessibility.speechToTextBaseURL)
                     TextField(
                         "Model",
                         text: $provider.cloudModel,
                         prompt: Text("Provider's speech-to-text model")
                     )
+                    .accessibilityLabel(SettingsAccessibility.speechToTextModel)
                 }
             } header: {
                 Text("Listening")
@@ -53,12 +56,19 @@ public struct VoiceSettingsPage: View {
                 Section {
                     if provider.hasTranscribeKey {
                         LabeledContent("API key") {
-                            Label("Saved in Keychain", systemImage: "checkmark.circle.fill")
-                                .foregroundStyle(.green)
+                            Label(
+                                SettingsAccessibility.keychainSaved,
+                                systemImage: "checkmark.circle.fill"
+                            )
+                            .foregroundStyle(contrast == .increased ? Color.primary : Color.green)
+                            .accessibilityElement(children: .ignore)
+                            .accessibilityLabel(SettingsAccessibility.keychainSaved)
                         }
                         Button("Remove Key", role: .destructive) {
                             provider.removeTranscribeKey()
                         }
+                        .accessibilityLabel(SettingsAccessibility.removeSpeechToTextKey)
+                        .accessibilityHint(SettingsAccessibility.removeKeyHint)
                     } else {
                         SecureField(
                             "API key",
@@ -68,6 +78,7 @@ public struct VoiceSettingsPage: View {
                         .onSubmit {
                             provider.saveTranscribeKey()
                         }
+                        .accessibilityLabel(SettingsAccessibility.speechToTextKey)
                         Button("Save Key") {
                             provider.saveTranscribeKey()
                         }
@@ -75,11 +86,15 @@ public struct VoiceSettingsPage: View {
                             provider.transcribeKeyDraft
                                 .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                         )
+                        .accessibilityLabel(SettingsAccessibility.saveSpeechToTextKey)
+                        .accessibilityHint(SettingsAccessibility.saveKeyHint)
                     }
                     if let keyError = provider.keyError {
                         Label(keyError, systemImage: "exclamationmark.triangle.fill")
-                            .foregroundStyle(.red)
+                            .foregroundStyle(contrast == .increased ? Color.primary : Color.red)
                             .font(.footnote)
+                            .accessibilityElement(children: .ignore)
+                            .accessibilityLabel(keyError)
                     }
                 } header: {
                     Text("Cloud speech-to-text key")
@@ -106,16 +121,19 @@ public struct VoiceSettingsPage: View {
                         text: $provider.providerVoiceBaseURL,
                         prompt: Text("Provider API address")
                     )
+                    .accessibilityLabel(SettingsAccessibility.providerVoiceBaseURL)
                     TextField(
                         "Model",
                         text: $provider.providerVoiceModel,
                         prompt: Text("Provider's speech model")
                     )
+                    .accessibilityLabel(SettingsAccessibility.providerVoiceModel)
                     TextField(
                         "Voice",
                         text: $provider.providerVoice,
                         prompt: Text("The provider's voice id")
                     )
+                    .accessibilityLabel(SettingsAccessibility.providerVoiceID)
                 }
                 Toggle("Speak answers", isOn: $model.speakAnswers)
                 Toggle("Stop speaking when I talk", isOn: $model.interrupting)
@@ -129,12 +147,19 @@ public struct VoiceSettingsPage: View {
                 Section {
                     if provider.hasSynthesizeKey {
                         LabeledContent("API key") {
-                            Label("Saved in Keychain", systemImage: "checkmark.circle.fill")
-                                .foregroundStyle(.green)
+                            Label(
+                                SettingsAccessibility.keychainSaved,
+                                systemImage: "checkmark.circle.fill"
+                            )
+                            .foregroundStyle(contrast == .increased ? Color.primary : Color.green)
+                            .accessibilityElement(children: .ignore)
+                            .accessibilityLabel(SettingsAccessibility.keychainSaved)
                         }
                         Button("Remove Key", role: .destructive) {
                             provider.removeSynthesizeKey()
                         }
+                        .accessibilityLabel(SettingsAccessibility.removeProviderVoiceKey)
+                        .accessibilityHint(SettingsAccessibility.removeKeyHint)
                     } else {
                         SecureField(
                             "API key",
@@ -144,6 +169,7 @@ public struct VoiceSettingsPage: View {
                         .onSubmit {
                             provider.saveSynthesizeKey()
                         }
+                        .accessibilityLabel(SettingsAccessibility.providerVoiceKey)
                         Button("Save Key") {
                             provider.saveSynthesizeKey()
                         }
@@ -151,6 +177,8 @@ public struct VoiceSettingsPage: View {
                             provider.synthesizeKeyDraft
                                 .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                         )
+                        .accessibilityLabel(SettingsAccessibility.saveProviderVoiceKey)
+                        .accessibilityHint(SettingsAccessibility.saveKeyHint)
                     }
                 } header: {
                     Text("Provider voice key")

@@ -46,6 +46,7 @@ public struct AboutSettingsPage: View {
                     updates.checkForUpdates()
                 }
                 .disabled(!updates.isConfigured)
+                .accessibilityHint(SettingsAccessibility.checkForUpdatesHint)
                 if !updates.isConfigured {
                     Text("This build can't check for updates.")
                         .font(.footnote)
@@ -70,16 +71,19 @@ public struct AboutSettingsPage: View {
                     Link(destination: source) {
                         LabeledContent("Source Code", value: source.host() ?? "Open")
                     }
+                    .accessibilityHint(SettingsAccessibility.linkHint)
                 }
                 if let license = links.license {
                     Link(destination: license) {
                         LabeledContent("License (MIT)", value: "MIT")
                     }
+                    .accessibilityHint(SettingsAccessibility.linkHint)
                 }
                 if let issues = links.issues {
                     Link(destination: issues) {
                         LabeledContent("Report an Issue", value: "GitHub")
                     }
+                    .accessibilityHint(SettingsAccessibility.linkHint)
                 }
             }
         }
