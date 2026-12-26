@@ -719,8 +719,11 @@ public final class VoiceController: NSObject, InterruptibleVoiceIO, SpeechRoutin
         }
         let tapBlock: AVAudioNodeTapBlock
         let bufferSize: AVAudioFrameCount
+        guard let monoFormat = AudioMono.format(for: inputFormat) else {
+            throw VoiceError.noConverter
+        }
         if let analyzerFormat {
-            guard let converter = AVAudioConverter(from: inputFormat, to: analyzerFormat) else {
+            guard let converter = AVAudioConverter(from: monoFormat, to: analyzerFormat) else {
                 throw VoiceError.noConverter
             }
             guard let continuation = self.continuation else {
@@ -752,7 +755,7 @@ public final class VoiceController: NSObject, InterruptibleVoiceIO, SpeechRoutin
                 sampleRate: Double(targetRate),
                 channels: 1,
                 interleaved: true
-            ), let converter = AVAudioConverter(from: inputFormat, to: pcmFormat) else {
+            ), let converter = AVAudioConverter(from: monoFormat, to: pcmFormat) else {
                 throw VoiceError.noConverter
             }
             let isCloud = mode == .cloud
@@ -1108,6 +1111,7 @@ private final class AudioTapState: @unchecked Sendable {
         else {
             return
         }
+        guard let mono = AudioMono.buffer(from: buffer, format: converter.inputFormat) else { return }
         var supplied = false
         var conversionError: NSError?
         let status = converter.convert(to: output, error: &conversionError) { _, outStatus in
@@ -1117,7 +1121,7 @@ private final class AudioTapState: @unchecked Sendable {
             }
             supplied = true
             outStatus.pointee = .haveData
-            return buffer
+            return mono
         }
         guard conversionError == nil, status != .error, output.frameLength > 0 else { return }
         // Resampling produces a slightly different frame count per buffer. The
