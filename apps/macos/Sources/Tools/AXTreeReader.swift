@@ -87,7 +87,9 @@ enum AXReader {
     // MARK: Reading
 
     static func read(pid: Int32, maxDepth: Int, maxNodes: Int) -> AXTreeRead? {
-        guard maxDepth > 0, maxNodes > 0 else { return nil }
+        guard maxDepth > 0, maxNodes > 0,
+              pid != Int32(ProcessInfo.processInfo.processIdentifier)
+        else { return nil }
         let application = AXUIElementCreateApplication(pid)
         // A hung app should cost half a second, not the default timeout.
         AXUIElementSetMessagingTimeout(application, 0.5)

@@ -1,4 +1,5 @@
 import AppKit
+import CoreGraphics
 import Foundation
 
 /// The app identity `screen.read` writes in its first line.
@@ -18,16 +19,41 @@ public struct ScreenAppInfo: Equatable, Sendable {
 @MainActor
 public enum SystemAppLookup {
     public static func pid(forApp name: String?) -> Int32? {
+        let ownPID = ProcessInfo.processInfo.processIdentifier
         if let name {
             let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { return nil }
             let bent = trimmed.hasSuffix(".app") ? String(trimmed.dropLast(4)) : trimmed
             if let app = NSWorkspace.shared.runningApplications.first(where: { matches($0, name: trimmed, bare: bent) }) {
-                return app.processIdentifier
+                let pid = app.processIdentifier
+                return pid == ownPID ? nil : pid
             }
             return nil
         }
-        return NSWorkspace.shared.frontmostApplication?.processIdentifier
+        let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        if let front, front != ownPID { return front }
+        // Flash is an accessory app; its Settings window can be frontmost
+        // while the user is working in another app. Read the topmost other
+        // app instead of Flash's own SwiftUI windows (which must never be
+        // traversed from the Accessibility background queue).
+        return topmostOtherAppPID(excluding: ownPID) ?? front
+    }
+
+    private static func topmostOtherAppPID(excluding ownPID: Int32) -> Int32? {
+        guard let list = CGWindowListCopyWindowInfo(
+            [.optionOnScreenOnly, .excludeDesktopElements],
+            kCGNullWindowID
+        ) as? [[String: Any]] else { return nil }
+        for window in list {
+            guard let layer = window[kCGWindowLayer as String] as? Int, layer == 0,
+                  let owner = window[kCGWindowOwnerPID as String] as? Int32,
+                  owner != ownPID,
+                  let app = NSRunningApplication(processIdentifier: owner),
+                  app.activationPolicy == .regular
+            else { continue }
+            return owner
+        }
+        return nil
     }
 
     /// The localized name and bundle id the system reports for a process, or

@@ -3,6 +3,7 @@ import ApplicationServices
 import AVFoundation
 import CoreGraphics
 import Foundation
+import ScreenCaptureKit
 import Shared
 import Speech
 
@@ -180,6 +181,13 @@ public final class SystemPermissionService: PermissionService {
             _ = AXIsProcessTrustedWithOptions(options)
         case .screenRecording:
             _ = CGRequestScreenCaptureAccess()
+            // Calling ScreenCaptureKit registers Flash in the System Settings
+            // list and shows the screen-recording prompt when macOS has not
+            // asked yet.
+            _ = try? await SCShareableContent.excludingDesktopWindows(
+                false,
+                onScreenWindowsOnly: true
+            )
         case .microphone:
             // Both handlers run on system queues; see CallbackBridge.
             _ = await CallbackBridge.value { done in
