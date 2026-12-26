@@ -4,11 +4,16 @@ import Onboarding
 import Settings
 import Shared
 import SwiftUI
+import Updates
 
 @main
 @MainActor
 struct FlashApp: App {
     @State private var coordinator = AppCoordinator()
+
+    init() {
+        Updater.shared.start()
+    }
 
     var body: some Scene {
         MenuBarExtra {

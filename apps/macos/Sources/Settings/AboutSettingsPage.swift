@@ -1,5 +1,6 @@
 import Design
 import SwiftUI
+import Updates
 
 /// About: version, licenses and links.
 @MainActor
@@ -7,11 +8,18 @@ public struct AboutSettingsPage: View {
     private let appInfo: AppInfo
     private let coreVersion: String
     private let links: AboutLinks
+    private let updates: any UpdateChecking
 
-    public init(appInfo: AppInfo, coreVersion: String, links: AboutLinks = .project) {
+    public init(
+        appInfo: AppInfo,
+        coreVersion: String,
+        links: AboutLinks = .project,
+        updates: any UpdateChecking = Updater.shared
+    ) {
         self.appInfo = appInfo
         self.coreVersion = coreVersion
         self.links = links
+        self.updates = updates
     }
 
     public var body: some View {
@@ -31,6 +39,24 @@ public struct AboutSettingsPage: View {
             Section("Version") {
                 LabeledContent("App", value: "\(appInfo.version) (\(appInfo.build))")
                 LabeledContent("Core", value: coreVersion.isEmpty ? "Unavailable" : coreVersion)
+            }
+
+            Section {
+                Button("Check for Updates…") {
+                    updates.checkForUpdates()
+                }
+                .disabled(!updates.isConfigured)
+                if !updates.isConfigured {
+                    Text("This build can't check for updates.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+            } header: {
+                Text("Updates")
+            } footer: {
+                if updates.isConfigured {
+                    Text("Flash checks for updates automatically.")
+                }
             }
 
             Section("Licenses") {
