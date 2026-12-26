@@ -16,10 +16,12 @@ public final class URLOpenTool: ToolHandling {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty,
               let url = URL(string: trimmed),
-              let scheme = url.scheme,
-              !scheme.isEmpty
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              let host = url.host(),
+              !host.isEmpty
         else {
-            return .badArguments("url must be an absolute URL")
+            return .badArguments("url must be an http or https link")
         }
         do {
             _ = try await NSWorkspace.shared.open(
