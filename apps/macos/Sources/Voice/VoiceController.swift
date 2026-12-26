@@ -24,6 +24,8 @@ public final class VoiceController: NSObject, InterruptibleVoiceIO, SpeechRoutin
     public var onInterrupt: (() -> Void)?
     public var onLevels: ((VoiceLevels) -> Void)?
     public var onStatus: ((VoiceStatus) -> Void)?
+    public var onSpeakingChanged: ((Bool) -> Void)?
+    public var isSpeaking: Bool { speechActive }
     /// Cloud speech requests (`speech.transcribe`, `speech.synthesize`). nil
     /// falls back to on-device speech and system voices.
     public weak var speechRouter: (any SpeechRouting)?
@@ -49,6 +51,7 @@ public final class VoiceController: NSObject, InterruptibleVoiceIO, SpeechRoutin
     private var playbackEpoch = 0
     private var speechPath: SpeechPath?
     private var speechStartedAt: ContinuousClock.Instant?
+    private var reportedSpeaking = false
     private let renderer: SpeechRenderer?
 
     // Provider voice: sentences waiting for `speech.synthesize`, one in flight
@@ -449,7 +452,12 @@ public final class VoiceController: NSObject, InterruptibleVoiceIO, SpeechRoutin
 
     /// Called whenever speech may have started or finished.
     private func speechDidChange() {
-        guard !speechActive else { return }
+        let active = speechActive
+        if active != reportedSpeaking {
+            reportedSpeaking = active
+            onSpeakingChanged?(active)
+        }
+        guard !active else { return }
         if let start = speechStartedAt {
             FlashLog.speech.info("speech finished ms=\(FlashLog.milliseconds(since: start), privacy: .public)")
         }
@@ -719,8 +727,11 @@ public final class VoiceController: NSObject, InterruptibleVoiceIO, SpeechRoutin
         }
         let tapBlock: AVAudioNodeTapBlock
         let bufferSize: AVAudioFrameCount
+        guard let monoFormat = AudioMono.format(for: inputFormat) else {
+            throw VoiceError.noConverter
+        }
         if let analyzerFormat {
-            guard let converter = AVAudioConverter(from: inputFormat, to: analyzerFormat) else {
+            guard let converter = AVAudioConverter(from: monoFormat, to: analyzerFormat) else {
                 throw VoiceError.noConverter
             }
             guard let continuation = self.continuation else {
@@ -752,7 +763,7 @@ public final class VoiceController: NSObject, InterruptibleVoiceIO, SpeechRoutin
                 sampleRate: Double(targetRate),
                 channels: 1,
                 interleaved: true
-            ), let converter = AVAudioConverter(from: inputFormat, to: pcmFormat) else {
+            ), let converter = AVAudioConverter(from: monoFormat, to: pcmFormat) else {
                 throw VoiceError.noConverter
             }
             let isCloud = mode == .cloud
@@ -984,10 +995,11 @@ public final class VoiceController: NSObject, InterruptibleVoiceIO, SpeechRoutin
             ) {
                 handleBargeIn()
             }
-            // A live engine's core owns turn detection; cloud transcription
-            // pauses outside its own silence detector and while a request is
-            // in flight.
+            // A live engine's provider VAD owns turn detection; local barge-in
+            // above already stopped the speaker and told the core to cancel.
             if case .live = mode { continue }
+            // Cloud transcription pauses outside its own silence detector and
+            // while a request is in flight.
             if mode == .cloud, cloudTranscribing { continue }
             if let event = activity.process(level: level, frameDuration: frameDuration) {
                 switch event {
@@ -1072,6 +1084,7 @@ private final class AudioTapState: @unchecked Sendable {
     private let continuation: AsyncStream<AnalyzerInput>.Continuation
     private let onLevels: @Sendable ([Float], TimeInterval, TimeInterval) -> Void
     private var framesFed: Int64 = 0
+    private var outputFramesFed: Int64 = 0
 
     init(
         converter: AVAudioConverter,
@@ -1090,7 +1103,6 @@ private final class AudioTapState: @unchecked Sendable {
     func process(_ buffer: AVAudioPCMBuffer) {
         let frameCount = Int(buffer.frameLength)
         guard frameCount > 0, inputSampleRate > 0 else { return }
-        let startTime = Double(framesFed) / inputSampleRate
         let endTime = Double(framesFed + Int64(frameCount)) / inputSampleRate
         framesFed += Int64(frameCount)
 
@@ -1108,6 +1120,7 @@ private final class AudioTapState: @unchecked Sendable {
         else {
             return
         }
+        guard let mono = AudioMono.buffer(from: buffer, format: converter.inputFormat) else { return }
         var supplied = false
         var conversionError: NSError?
         let status = converter.convert(to: output, error: &conversionError) { _, outStatus in
@@ -1117,10 +1130,18 @@ private final class AudioTapState: @unchecked Sendable {
             }
             supplied = true
             outStatus.pointee = .haveData
-            return buffer
+            return mono
         }
         guard conversionError == nil, status != .error, output.frameLength > 0 else { return }
-        let start = CMTime(seconds: startTime, preferredTimescale: 600)
+        // Resampling produces a slightly different frame count per buffer. The
+        // analyzer rejects any gap between the timestamps of consecutive
+        // inputs, so stamp each buffer from the output frames actually sent
+        // rather than the input clock.
+        let start = CMTime(
+            value: outputFramesFed,
+            timescale: CMTimeScale(outputFormat.sampleRate)
+        )
+        outputFramesFed += Int64(output.frameLength)
         continuation.yield(AnalyzerInput(buffer: output, bufferStartTime: start))
     }
 }

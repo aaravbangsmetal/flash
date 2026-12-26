@@ -60,6 +60,7 @@ public final class ClickTool: ToolHandling {
             guard let center = await AXBridge.center(of: box) else {
                 return .badArguments("target has no frame")
             }
+            await AXTarget.activate(reference: reference, in: store)
             guard driver.click(at: center, button: button, count: count) else {
                 return .failure(.badMessage, message: "could not synthesize click")
             }

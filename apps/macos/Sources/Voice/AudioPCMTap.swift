@@ -68,6 +68,7 @@ private final class AudioPCMTapState: @unchecked Sendable {
         guard capacity > 0,
               let output = AVAudioPCMBuffer(pcmFormat: outputFormat, frameCapacity: capacity)
         else { return }
+        guard let mono = AudioMono.buffer(from: buffer, format: converter.inputFormat) else { return }
         var supplied = false
         var conversionError: NSError?
         let status = converter.convert(to: output, error: &conversionError) { _, outStatus in
@@ -77,7 +78,7 @@ private final class AudioPCMTapState: @unchecked Sendable {
             }
             supplied = true
             outStatus.pointee = .haveData
-            return buffer
+            return mono
         }
         guard conversionError == nil, status != .error, output.frameLength > 0,
               let samples = output.int16ChannelData?[0]

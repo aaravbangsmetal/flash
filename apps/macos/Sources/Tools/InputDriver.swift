@@ -38,6 +38,16 @@ public struct InputDriver {
         self.poster = poster
     }
 
+    /// Moves the real pointer to `point` and leaves it there.
+    public func move(to point: CGPoint) -> Bool {
+        guard point.x.isFinite, point.y.isFinite else { return false }
+        poster.warpPointer(to: point)
+        if let event = InputEventFactory.moveEvent(to: point) {
+            poster.post(event)
+        }
+        return true
+    }
+
     public func click(at point: CGPoint, button: PointerButton, count: Int) -> Bool {
         let events = InputEventFactory.clickEvents(at: point, button: button, count: count)
         guard !events.isEmpty else { return false }

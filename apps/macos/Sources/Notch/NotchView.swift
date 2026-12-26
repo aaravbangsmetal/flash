@@ -147,7 +147,13 @@ public struct NotchView: View {
     }
 
     private var plan: NotchSurfacePlan {
-        NotchSurfacePlan(presentation: presentation, request: request, steps: steps, answer: answer)
+        // The notch is a live status surface only: it never shows a request,
+        // steps, an answer or a question. Text goes on screen only when the
+        // user asks for it; confirmations live next to the cursor.
+        if case .confirm = presentation {
+            return NotchSurfacePlan(presentation: .thinking, request: "", steps: [], answer: "")
+        }
+        return NotchSurfacePlan(presentation: presentation, request: "", steps: [], answer: "")
     }
 
     /// The pill has no closed shape; it hides instead.

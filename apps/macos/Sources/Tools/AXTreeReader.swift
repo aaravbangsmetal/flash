@@ -87,10 +87,25 @@ enum AXReader {
     // MARK: Reading
 
     static func read(pid: Int32, maxDepth: Int, maxNodes: Int) -> AXTreeRead? {
-        guard maxDepth > 0, maxNodes > 0 else { return nil }
+        guard maxDepth > 0, maxNodes > 0,
+              pid != Int32(ProcessInfo.processInfo.processIdentifier)
+        else { return nil }
         let application = AXUIElementCreateApplication(pid)
         // A hung app should cost half a second, not the default timeout.
         AXUIElementSetMessagingTimeout(application, 0.5)
+        // Chromium browsers and Electron apps keep their page tree out of
+        // Accessibility until asked. Setting these is harmless for native
+        // apps and makes web content readable without naming any app.
+        AXUIElementSetAttributeValue(
+            application,
+            "AXManualAccessibility" as CFString,
+            kCFBooleanTrue
+        )
+        AXUIElementSetAttributeValue(
+            application,
+            "AXEnhancedUserInterface" as CFString,
+            kCFBooleanTrue
+        )
         guard let window = windowElement(of: application) else { return nil }
         var nextID = 0
         var remaining = maxNodes

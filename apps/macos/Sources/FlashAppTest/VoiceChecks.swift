@@ -1393,25 +1393,25 @@ enum VoiceChecks {
             "quiet audio is not barge-in"
         )
         try expect(
-            !detector.process(level: 0.04, isSpeaking: true, interruptingEnabled: true),
+            !detector.process(level: 0.08, isSpeaking: true, interruptingEnabled: true),
             "one loud frame is not enough"
         )
         try expect(
-            detector.process(level: 0.04, isSpeaking: true, interruptingEnabled: true),
+            detector.process(level: 0.08, isSpeaking: true, interruptingEnabled: true),
             "two loud frames trigger barge-in"
         )
         try expect(
-            !detector.process(level: 0.04, isSpeaking: true, interruptingEnabled: true),
+            !detector.process(level: 0.08, isSpeaking: true, interruptingEnabled: true),
             "detector resets after firing"
         )
         try expect(
-            detector.process(level: 0.04, isSpeaking: true, interruptingEnabled: true),
+            detector.process(level: 0.08, isSpeaking: true, interruptingEnabled: true),
             "second pair triggers again"
         )
 
         // A quiet frame resets the run.
         try expect(
-            !detector.process(level: 0.04, isSpeaking: true, interruptingEnabled: true),
+            !detector.process(level: 0.08, isSpeaking: true, interruptingEnabled: true),
             "first loud frame"
         )
         try expect(
@@ -1419,11 +1419,11 @@ enum VoiceChecks {
             "quiet frame resets the run"
         )
         try expect(
-            !detector.process(level: 0.04, isSpeaking: true, interruptingEnabled: true),
+            !detector.process(level: 0.08, isSpeaking: true, interruptingEnabled: true),
             "loud frame after quiet starts over"
         )
         try expect(
-            detector.process(level: 0.04, isSpeaking: true, interruptingEnabled: true),
+            detector.process(level: 0.08, isSpeaking: true, interruptingEnabled: true),
             "second loud frame after quiet triggers"
         )
 

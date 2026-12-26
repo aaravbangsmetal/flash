@@ -3,6 +3,7 @@ import ApplicationServices
 import AVFoundation
 import CoreGraphics
 import Foundation
+import ScreenCaptureKit
 import Shared
 import Speech
 
@@ -158,9 +159,12 @@ public final class SystemPermissionService: PermissionService {
                 trusted: AXIsProcessTrusted(),
                 prompted: prompted.contains(PermissionKind.accessibility.rawValue)
             ),
+            // CGPreflight cannot tell "never asked" from "denied"; always offer
+            // Allow so the ScreenCaptureKit request can register Flash in the
+            // System Settings list.
             screenRecording: PermissionState(
                 trusted: CGPreflightScreenCaptureAccess(),
-                prompted: prompted.contains(PermissionKind.screenRecording.rawValue)
+                prompted: false
             ),
             microphone: PermissionState(avStatus: AVCaptureDevice.authorizationStatus(for: .audio)),
             speechRecognition: PermissionState(
@@ -180,6 +184,22 @@ public final class SystemPermissionService: PermissionService {
             _ = AXIsProcessTrustedWithOptions(options)
         case .screenRecording:
             _ = CGRequestScreenCaptureAccess()
+            // A real capture attempt is what makes TCC list Flash in System
+            // Settings and show its prompt. Listing shareable content alone
+            // does not register the app, so ask for a tiny screenshot too.
+            if let content = try? await SCShareableContent.excludingDesktopWindows(
+                false,
+                onScreenWindowsOnly: true
+            ), let display = content.displays.first {
+                let configuration = SCStreamConfiguration()
+                configuration.width = 2
+                configuration.height = 2
+                let filter = SCContentFilter(display: display, excludingWindows: [])
+                _ = try? await SCScreenshotManager.captureImage(
+                    contentFilter: filter,
+                    configuration: configuration
+                )
+            }
         case .microphone:
             // Both handlers run on system queues; see CallbackBridge.
             _ = await CallbackBridge.value { done in

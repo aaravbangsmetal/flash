@@ -55,6 +55,9 @@ public final class SetValueTool: ToolHandling {
         if error == .success || error == .apiDisabled {
             return .fromAccessibility(error)
         }
+        if case .element(let reference) = target {
+            await AXTarget.activate(reference: reference, in: store)
+        }
         return await typeInstead(text, into: box, after: error)
     }
 

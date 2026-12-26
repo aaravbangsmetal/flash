@@ -3,6 +3,7 @@ import CoreBridge
 import Onboarding
 import Settings
 import Shared
+import Tools
 import SwiftUI
 import Updates
 
@@ -34,10 +35,16 @@ struct FlashApp: App {
                 coordinator.stopSession(.menu)
             }
             .disabled(!coordinator.isSessionOpen)
-            Divider()
-            SettingsLink {
-                Text("Settings…")
+            Button(coordinator.isTypingToFlash ? "Stop Typing to Flash" : "Type to Flash") {
+                if coordinator.isTypingToFlash {
+                    coordinator.stopTypedInput()
+                } else {
+                    coordinator.beginTypedInput()
+                }
             }
+            .disabled(!coordinator.isSessionOpen)
+            Divider()
+            SettingsMenuButton()
             Divider()
             Button("Quit Flash") {
                 coordinator.stopSession(.quit)
@@ -61,6 +68,7 @@ struct FlashApp: App {
             ) {
                 coordinator.configChanged()
             }
+            .background(SettingsWindowAccessor())
         }
 
         OnboardingScene(

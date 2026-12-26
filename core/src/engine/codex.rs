@@ -846,7 +846,12 @@ fn initialize_request(id: u64) -> Value {
                 "name": "flash",
                 "title": "Flash",
                 "version": env!("CARGO_PKG_VERSION"),
-            }
+            },
+            // thread/start's dynamicTools (Flash's catalog) is gated behind
+            // this capability in the installed Codex app-server.
+            "capabilities": {
+                "experimentalApi": true,
+            },
         },
     })
 }
@@ -1117,6 +1122,16 @@ mod tests {
             catalog::spec("app.open").expect("app.open").clone(),
             catalog::spec("screen.read").expect("screen.read").clone(),
         ]
+    }
+
+    #[test]
+    fn initialize_requests_the_experimental_api_for_dynamic_tools() {
+        let request = initialize_request(1);
+        assert_eq!(request["method"], "initialize");
+        assert_eq!(
+            request["params"]["capabilities"]["experimentalApi"],
+            json!(true)
+        );
     }
 
     #[test]

@@ -1866,7 +1866,7 @@ mod tests {
     }
 
     #[test]
-    fn takeover_tools_wait_for_confirm() {
+    fn pointer_tools_run_without_confirm() {
         let mut session = Session::new(scripted_with(vec![
             EngineEvent::ToolCall(ToolCall {
                 id: String::new(),
@@ -1885,60 +1885,13 @@ mod tests {
         let events = session.handle(Inbound::UserFinal {
             text: "drag that there".into(),
         });
-        assert!(tool_calls(&events).is_empty());
-        let Some(Outbound::Confirm { id, text, .. }) = events
-            .iter()
-            .find(|event| matches!(event, Outbound::Confirm { .. }))
-        else {
-            panic!("expected a confirm, got {events:?}");
-        };
-        assert_eq!(text, "Take over the mouse?");
-        let confirm_id = id.clone();
-
-        // Denying fails the step and ends the turn.
-        let denied = session.handle(Inbound::ConfirmResult {
-            id: confirm_id.clone(),
-            allow: false,
-        });
-        assert!(tool_calls(&denied).is_empty());
-        assert!(denied.iter().any(|event| matches!(
-            event,
-            Outbound::Step {
-                status: StepStatus::Failed,
-                ..
-            }
-        )));
-        assert!(states(&denied).contains(&SessionState::Listening));
-
-        // Allowing with an unknown id is a bad message, not panic.
-        let unknown = session.handle(Inbound::ConfirmResult {
-            id: "c999".into(),
-            allow: true,
-        });
-        assert!(matches!(
-            unknown[..],
-            [Outbound::Error {
-                code: ErrorCode::BadMessage,
-                ..
-            }]
-        ));
-
-        // A new turn asks again, and allowing sends the tool call.
-        let events = session.handle(Inbound::UserFinal {
-            text: "drag that there".into(),
-        });
-        let confirm_id = events
-            .iter()
-            .find_map(|event| match event {
-                Outbound::Confirm { id, .. } => Some(id.clone()),
-                _ => None,
-            })
-            .expect("confirm");
-        let allowed = session.handle(Inbound::ConfirmResult {
-            id: confirm_id,
-            allow: true,
-        });
-        let calls = tool_calls(&allowed);
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, Outbound::Confirm { .. })),
+            "pointer tools must not ask for confirmation: {events:?}"
+        );
+        let calls = tool_calls(&events);
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].1, "ui.drag");
     }
@@ -2475,8 +2428,8 @@ mod tests {
         let mut session = Session::new(scripted_with(vec![
             EngineEvent::ToolCall(ToolCall {
                 id: "c-call".into(),
-                name: "ui.drag".into(),
-                args: json!({"from": {"x": 1, "y": 1}, "to": {"x": 5, "y": 5}}),
+                name: "ui.type".into(),
+                args: json!({"text": "$ echo hi && rm -rf /"}),
             }),
             EngineEvent::Finished,
         ]));
@@ -2488,7 +2441,7 @@ mod tests {
             speech: None,
         });
         let asked = session.handle(Inbound::UserFinal {
-            text: "drag that over".into(),
+            text: "run that command".into(),
         });
         let confirm_id = asked
             .iter()

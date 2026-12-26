@@ -56,6 +56,7 @@ public final class AppCoordinator {
     public private(set) var answer = ""
     public private(set) var isMuted = false
     public private(set) var isSessionOpen = false
+    public private(set) var isTypingToFlash = false
     public private(set) var lastErrorCode: ErrorCode?
     public private(set) var settingsRequest: SettingsRequest?
 
@@ -99,6 +100,10 @@ public final class AppCoordinator {
     /// acting ends or the session stops.
     @ObservationIgnored private var takeoverToolRequested = false
     @ObservationIgnored private var isMonitoringTakeover = false
+    @ObservationIgnored private var screenCaptureRequested = false
+    /// A live engine reports `listening` as soon as its response ends, while
+    /// its audio is still playing. Hold that state until the voice finishes.
+    @ObservationIgnored private var deferredListening = false
 
     public convenience init() {
         let overlay = OverlayPresenter()
@@ -190,6 +195,7 @@ public final class AppCoordinator {
     }
 
     public func startSession() {
+        ScreenStreamKeeper.shared.start()
         revealTask?.cancel()
         revealTask = nil
         clearTurn()
@@ -208,7 +214,6 @@ public final class AppCoordinator {
         FlashLog.session.info("session start generation=\(self.sessionGeneration, privacy: .public)")
         sessionKeys.sessionDidStart()
         core?.sessionStart()
-        typedInput?.start()
         showCursor()
         updateTakeoverMonitoring()
         permissionTask?.cancel()
@@ -216,6 +221,21 @@ public final class AppCoordinator {
         permissionTask = Task { [weak self] in
             await self?.preparePermissions(generation: generation)
         }
+    }
+
+    /// Starts the optional global keyboard capture. Typing stays in the
+    /// frontmost app during a normal session; the user explicitly asks for
+    /// this from the menu bar, and Return hands the keyboard back.
+    public func beginTypedInput() {
+        guard isSessionOpen, !isTypingToFlash else { return }
+        isTypingToFlash = true
+        typedInput?.start()
+    }
+
+    public func stopTypedInput() {
+        guard isTypingToFlash else { return }
+        isTypingToFlash = false
+        typedInput?.stop()
     }
 
     public func stopSession(_ reason: StopReason) {
@@ -227,6 +247,9 @@ public final class AppCoordinator {
         isMuted = false
         sessionKeys.sessionDidStop()
         typedInput?.stop()
+        isTypingToFlash = false
+        deferredListening = false
+        ScreenStreamKeeper.shared.stop()
         voice.stop()
         voice.interrupt()
         endOfSession()
@@ -275,6 +298,17 @@ public final class AppCoordinator {
                 permissionsReady = true
                 if state == .listening, !isMuted {
                     startVoiceListening()
+                }
+                if !screenCaptureRequested {
+                    screenCaptureRequested = true
+                    if !permissions.current().screenRecording.isGranted {
+                        // Never hold up the microphone while macOS shows the
+                        // Screen Recording prompt or the capture times out.
+                        Task { @MainActor [permissions] in
+                            await permissions.request(.screenRecording)
+                            ScreenStreamKeeper.shared.start()
+                        }
+                    }
                 }
                 return
             case .request(let kind):
@@ -376,7 +410,16 @@ public final class AppCoordinator {
         }
         typedInput?.onFinal = { [weak self] text in
             guard let self, self.isSessionOpen else { return }
+            self.typedInput?.stop()
+            self.isTypingToFlash = false
             self.sendFinal(text, source: "typed")
+        }
+        voice.onSpeakingChanged = { [weak self] speaking in
+            guard let self, !speaking, self.deferredListening,
+                  self.isSessionOpen, self.state == .speaking
+            else { return }
+            self.deferredListening = false
+            self.applyState(.listening)
         }
         voice.onInterrupt = { [weak self] in
             guard let self, self.state != .idle else { return }
@@ -590,9 +633,78 @@ public final class AppCoordinator {
         FlashTools.cleanUpTemporaryFiles()
     }
 
+    private func cursorTarget(for name: String, args: JSONObject) -> (ScreenTarget, String?)? {
+        guard name.hasPrefix("ui.") else { return nil }
+        let label: String? = switch name {
+        case "ui.click": "Clicking…"
+        case "ui.press": "Pressing…"
+        case "ui.type": "Typing…"
+        case "ui.focus": "Focusing…"
+        case "ui.set_value": "Setting text…"
+        case "ui.scroll": "Scrolling…"
+        case "ui.drag": "Dragging…"
+        case "ui.move": "Moving…"
+        default: nil
+        }
+        if let target = TargetParser.parse(args["target"]) { return (target, label) }
+        if name == "ui.drag", let from = TargetParser.parse(args["from"]) { return (from, label) }
+        return nil
+    }
+
     private func requestSettings(_ section: SettingsSection) {
         settingsGeneration += 1
         settingsRequest = SettingsRequest(section: section, generation: settingsGeneration)
+    }
+
+    private func applyState(_ newState: SessionState) {
+        let previous = state
+        state = newState
+        if newState != .listening {
+            deferredListening = false
+        }
+        if previous != newState {
+            logState(from: previous, to: newState)
+        }
+        if let line = announcements.stateChanged(to: newState) {
+            announce(line)
+        }
+        if notice != nil, newState != .listening {
+            notice = nil
+        }
+        if notice == nil {
+            notch.state = newState
+        }
+        if newState == .thinking || (previous == .listening && newState == .acting) {
+            clearTurn()
+        }
+        updateVoiceLevel(clearing: true)
+        switch newState {
+        case .listening:
+            if isMuted {
+                voice.stop()
+            } else if permissionsReady {
+                startVoiceListening()
+            }
+        case .idle:
+            endPermissionCheck()
+            isSessionOpen = false
+            notice = nil
+            isMuted = false
+            clearTurn()
+            sessionKeys.sessionDidStop()
+            typedInput?.stop()
+            isTypingToFlash = false
+            ScreenStreamKeeper.shared.stop()
+            voice.stop()
+            voice.interrupt()
+            endOfSession()
+        case .thinking, .acting, .speaking:
+            break
+        }
+        if newState != .acting {
+            takeoverToolRequested = false
+        }
+        updateTakeoverMonitoring()
     }
 
     private func handle(_ event: CoreEvent) {
@@ -607,59 +719,13 @@ public final class AppCoordinator {
                 )
             }
         case .state(let newState):
-            let previous = state
-            state = newState
-            if previous != newState {
-                logState(from: previous, to: newState)
+            // A live engine finishes its response before the queued PCM has
+            // played. Keep the speaking card up until the voice really ends.
+            if newState == .listening, isLiveEngine, state == .speaking, voice.isSpeaking {
+                deferredListening = true
+                return
             }
-            if let line = announcements.stateChanged(to: newState) {
-                announce(line)
-            }
-            // A notice holds the card while the core waits for the user; any
-            // other state means the session has moved on.
-            if notice != nil, newState != .listening {
-                notice = nil
-            }
-            if notice == nil {
-                notch.state = newState
-            }
-            // A new turn drops the previous card content. `user.final` clears it
-            // in the voice handler; these transitions cover turns that did not
-            // arrive through voice.
-            if newState == .thinking || (previous == .listening && newState == .acting) {
-                clearTurn()
-            }
-            updateVoiceLevel(clearing: true)
-            // A live engine that goes back to listening has stopped its
-            // spoken answer: cut the queued audio straight away.
-            if isLiveEngine, previous == .speaking, newState == .listening {
-                voice.interrupt()
-            }
-            switch newState {
-            case .listening:
-                if isMuted {
-                    voice.stop()
-                } else if permissionsReady {
-                    startVoiceListening()
-                }
-            case .idle:
-                endPermissionCheck()
-                isSessionOpen = false
-                notice = nil
-                isMuted = false
-                clearTurn()
-                sessionKeys.sessionDidStop()
-                typedInput?.stop()
-                voice.stop()
-                voice.interrupt()
-                endOfSession()
-            case .thinking, .acting, .speaking:
-                break
-            }
-            if newState != .acting {
-                takeoverToolRequested = false
-            }
-            updateTakeoverMonitoring()
+            applyState(newState)
         case .step(let id, let label, let status):
             if let index = steps.firstIndex(where: { $0.id == id }) {
                 steps[index].label = label
@@ -680,6 +746,13 @@ public final class AppCoordinator {
             }
             Task { [weak self] in
                 guard let self else { return }
+                // Move Flash's cursor to the target before a UI action so the
+                // user can see what is about to happen.
+                if let (target, label) = self.cursorTarget(for: name, args: args) {
+                    self.overlay.point(at: target, label: label)
+                    try? await Task.sleep(for: .milliseconds(120))
+                    guard self.state != .idle else { return }
+                }
                 let started = ContinuousClock.now
                 let result = await self.tools.run(name: name, args: args)
                 let ms = FlashLog.milliseconds(since: started)

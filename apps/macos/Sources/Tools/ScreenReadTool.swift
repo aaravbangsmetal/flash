@@ -57,7 +57,10 @@ public final class ScreenReadTool: ToolHandling {
             depth = ToolLimits.defaultScreenDepth
         }
         guard let pid = appPID(appName) else {
-            return .badArguments(appName == nil ? "no frontmost app" : "app is not running")
+            if let appName {
+                return .badArguments("app \"\(appName)\" is not running; call window_list to see open apps")
+            }
+            return .badArguments("no frontmost app; call window_list to see open apps")
         }
         // A just-opened app may not have its window yet; give it a moment
         // rather than telling the model there is nothing to read.
@@ -71,7 +74,8 @@ public final class ScreenReadTool: ToolHandling {
         guard let read else {
             // The previous read's references must not survive a failed read.
             store.removeAll()
-            return .badArguments("no window to read")
+            let name = appName ?? "the frontmost app"
+            return .badArguments("\(name) has no window to read")
         }
         let compacted = AXCompactor.compact(
             read.tree,
@@ -81,15 +85,17 @@ public final class ScreenReadTool: ToolHandling {
         var frames: [Int: CGPoint] = [:]
         collectCenters(read.tree, into: &frames)
         var centers: [String: CGPoint] = [:]
+        var pids: [String: Int32] = [:]
         for (reference, nodeID) in compacted.references {
             if let box = read.elements[nodeID] {
                 references["#\(reference)"] = box
+                pids["#\(reference)"] = pid
             }
             if let center = frames[nodeID] {
                 centers["#\(reference)"] = center
             }
         }
-        store.replace(references, centers: centers)
+        store.replace(references, centers: centers, pids: pids)
         var lines: [String] = []
         if let app = appInfo(pid), let header = ScreenReadHeader.line(name: app.name, bundleID: app.bundleID) {
             lines.append(header)

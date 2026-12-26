@@ -145,6 +145,19 @@ otool -l "$edit_binary" |
 entitlements=apps/macos/Flash.entitlements
 plutil -lint -s "$entitlements"
 
+# An ad hoc signature has no team ID, so hardened runtime's library validation
+# refuses to load the ad hoc Sparkle.framework. Ad hoc dev and fallback builds
+# opt out of library validation; Developer ID builds share the framework's
+# team and keep the normal entitlements.
+app_entitlements="$entitlements"
+if [ -z "${FLASH_SIGN_IDENTITY:-}" ]; then
+  app_entitlements=$(mktemp "${TMPDIR:-/tmp}/flash-entitlements.XXXXXX")
+  trap 'rm -f "$app_entitlements"' EXIT
+  cp "$entitlements" "$app_entitlements"
+  /usr/libexec/PlistBuddy -c "Add :com.apple.security.cs.disable-library-validation bool true" "$app_entitlements"
+  plutil -lint -s "$app_entitlements"
+fi
+
 # sign signs one code item. Sparkle's helpers are signed before the framework
 # and the framework before the app, so each seal covers what is inside it.
 sign() {
@@ -169,10 +182,10 @@ elif [ "${FLASH_DEV_SIGNING:-0}" = 1 ]; then
   # after each rebuild. Naming the requirement keeps one identity for the dev
   # bundle. Never used for release builds: any ad hoc build with this
   # identifier would satisfy it.
-  codesign --force --options runtime --timestamp=none --entitlements "$entitlements" \
+  codesign --force --options runtime --timestamp=none --entitlements "$app_entitlements" \
     --requirements "=designated => identifier \"$bundle_id\"" --sign - "$app"
 else
-  codesign --force --options runtime --timestamp=none --entitlements "$entitlements" \
+  codesign --force --options runtime --timestamp=none --entitlements "$app_entitlements" \
     --sign - "$app"
 fi
 codesign --verify --strict "$app"

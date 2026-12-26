@@ -7,7 +7,10 @@ use crate::protocol::ErrorCode;
 use futures_util::{SinkExt, StreamExt};
 use std::fmt;
 use std::future::Future;
+use std::net::SocketAddr;
 use std::pin::Pin;
+use std::time::Duration;
+use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::Message as TMessage;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
@@ -122,12 +125,52 @@ impl Connector for TungsteniteConnector {
                 })?;
                 client.headers_mut().insert(header_name, header_value);
             }
-            let (stream, _response) = tokio_tungstenite::connect_async(client)
-                .await
-                .map_err(ws_error)?;
+            let tcp = connect_tcp(&client).await?;
+            let (stream, _response) =
+                tokio_tungstenite::client_async_tls_with_config(client, tcp, None, None)
+                    .await
+                    .map_err(ws_error)?;
             Ok(Box::new(TungsteniteSocket { stream }) as Box<dyn Socket>)
         })
     }
+}
+
+/// Opens the TCP connection ourselves, trying IPv4 before IPv6. The default
+/// connector tries addresses in resolver order; on networks with a broken
+/// IPv6 route that waits for the whole connect timeout even though IPv4 is
+/// healthy.
+async fn connect_tcp(
+    request: &tokio_tungstenite::tungstenite::http::Request<()>,
+) -> Result<TcpStream, EngineError> {
+    let uri = request.uri();
+    let host = uri
+        .host()
+        .ok_or_else(|| EngineError::new(ErrorCode::BrainFailed, "invalid WebSocket URL"))?;
+    let default_port = if uri.scheme_str() == Some("ws") {
+        80
+    } else {
+        443
+    };
+    let port = uri.port_u16().unwrap_or(default_port);
+    let addresses: Vec<SocketAddr> = tokio::net::lookup_host((host, port))
+        .await
+        .map_err(|_| EngineError::new(ErrorCode::BrainFailed, "could not reach the provider"))?
+        .collect();
+    let (v4, v6): (Vec<SocketAddr>, Vec<SocketAddr>) =
+        addresses.into_iter().partition(SocketAddr::is_ipv4);
+    for address in v4.into_iter().chain(v6) {
+        match tokio::time::timeout(Duration::from_secs(4), TcpStream::connect(address)).await {
+            Ok(Ok(stream)) => {
+                let _ = stream.set_nodelay(true);
+                return Ok(stream);
+            }
+            _ => continue,
+        }
+    }
+    Err(EngineError::new(
+        ErrorCode::BrainFailed,
+        "could not reach the provider",
+    ))
 }
 
 type LiveStream =

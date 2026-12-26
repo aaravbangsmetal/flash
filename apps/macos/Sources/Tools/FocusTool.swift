@@ -23,6 +23,9 @@ public final class FocusTool: ToolHandling {
         guard let box = await AXTarget.resolve(target, in: store) else {
             return .badArguments("target not found")
         }
+        if case .element(let reference) = target {
+            await AXTarget.activate(reference: reference, in: store)
+        }
         let error = await AXBridge.setFocused(box)
         return .fromAccessibility(error)
     }

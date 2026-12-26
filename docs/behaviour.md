@@ -9,8 +9,8 @@ A session is one conversation. Flash only listens or acts during one.
 | Event | What happens |
 |---|---|
 | **Tap ⌃⌥** (press both, release both, no other key) | A session starts. The notch opens, the mic turns on, and Flash's cursor appears next to yours. |
-| **Talk** | Your words appear in the notch as you speak. When you pause, Flash takes its turn. |
-| **Type** | Typing while the notch is open goes to Flash instead of the app: your words appear in the notch, and Return sends them as your turn. |
+| **Talk** | Flash listens with its live level bars. When you pause, Flash takes its turn. |
+| **Type** | Choose **Type to Flash** from the menu bar while a session is open. Typing then goes to Flash instead of the app: your words appear in the notch, and Return sends them as your turn and returns the keyboard to the app. Otherwise typing always goes to the app you are using. |
 | **Talk while Flash is talking** | Flash stops speaking straight away and listens. Its current step finishes, and steps that haven't started yet are dropped. |
 | **Esc, then Esc again within 0.5 s** | Everything stops: speech, the current step, the model's request and the mic. The notch closes. |
 | **5 minutes without speech** (configurable, or off) | The session ends as if you pressed Esc twice. |
@@ -32,19 +32,16 @@ The notch always shows exactly one state:
 | `idle` | No session | The notch only, nothing added |
 | `listening` | Waiting for you | Slightly wider, live voice level |
 | `thinking` | Waiting for the brain | Slightly wider, with a progress indicator |
-| `acting` | Running steps | Expands into a card with live steps |
-| `speaking` | Answering | Card with the answer text, the voice level of its own speech |
+| `acting` | Running steps | Slightly wider, with a progress indicator |
+| `speaking` | Answering | Slightly wider, with the voice level of its own speech |
 
 ## Answers
 
-Settings › Look › **Answer with** picks how Flash answers:
-- **Voice:** spoken only, plus a one-line caption in the notch.
-- **Screen:** written in the notch card, or next to its cursor when the answer is about something on screen.
-- **Both** (default).
+The notch is a live status surface only: it never shows a request, steps, an answer or a question. Answers are spoken. Flash writes or draws on screen when you ask it to show something (for example "show me where the button is" or "write that on the screen"), or when a short on-screen note makes the result clearer. `draw.text` shows a text card; `draw.mark` draws arrows, circles, boxes, highlights and text. Settings › Look › **Answer with** still controls whether an unspoken answer is announced by VoiceOver.
 
 You can restyle anything Flash has put on screen (marks and on-screen text cards) by asking: "bigger", "smaller", "make it red" (any system colour), "move that", "move that left", "close that", "pin that" or "unpin that". "That" means whatever is under your pointer, or else the newest item. "Move that" moves it to the pointer; "move that left" (and right, up, down) moves it by one step. These requests run instantly, without the model, and still pass the safety gate.
 
-When the Accessibility text of the screen is empty or names only a window (a canvas, or an app that exposes nothing), Flash asks for one screenshot with `screen.shot` and sends it to a vision-capable model. The screenshot is untrusted like screen text, goes through the same gate, and is never logged. Codex and the live engines don't take screenshots this way.
+When the Accessibility text of the screen is empty or names only a window (a canvas, or an app that exposes nothing), Flash asks for one screenshot with `screen.shot` and sends it to a vision-capable model. The screenshot is untrusted like screen text, goes through the same gate, and is never logged. OpenAI Realtime receives the screenshot as an image input; Codex doesn't take screenshots this way.
 
 ## Control modes
 
@@ -53,12 +50,16 @@ When the Accessibility text of the screen is empty or names only a window (a can
 | **Background** (default) | Presses buttons and sets text through Accessibility. Falls back to clicking and typing only when it must, and puts your pointer back afterwards. | Stays yours |
 | **Takeover** | Moves the real pointer, for drawing, dragging, canvas apps and games. | Flash's. Moving the mouse, clicking or pressing a key stops the run. |
 
-Flash switches to takeover only after asking you, once per request.
+Flash moves the real pointer itself when a step needs it (moving, clicking, dragging, scrolling) without asking; the asking-first list below is what always asks.
 
 - **Background** never watches your input: clicks and scrolls move the pointer only for the action and put it back where it was. Flash's own clicks and typing are tagged as synthetic so nothing mistakes them for yours.
-- **Takeover** is a run where Flash owns the pointer: Settings › Control set to Takeover, or a step using a takeover-only tool such as `ui.drag` that you allowed when Flash asked. `ui.drag` presses at the start target, drags through intermediate steps and releases at the end target; the pointer stays there.
+- **Takeover** is a run where Flash owns the pointer: Settings › Control set to Takeover, or a step using a pointer tool such as `ui.drag` or `ui.move`. `ui.drag` presses at the start target, drags through intermediate steps and releases at the end target; the pointer stays there. `ui.move` moves the real pointer without clicking.
 - While a takeover run is acting, the app watches for real user input: pointer movement, a mouse button down, or any key down. The first one ends the session with `session.stop` reason `user`, stopping the pointer action, voice and overlays together. Flash's own synthetic drag, click and key events carry a marker and never stop the run themselves. Flash uses ordinary event monitors, never an event tap, so it never swallows your input.
 - Leaving acting or stopping the session ends the takeover watch immediately.
+
+## Windows and apps
+
+Flash can list the open apps and windows (`window.list`), bring an existing app or window to the front (`window.focus`), and move, resize, centre, maximize, minimize or full-screen a window (`window.arrange`). When you mention your browser or an app that is already open, it uses that window instead of opening another. Opening a link uses a browser that is already open and can handle it, else the default browser.
 
 ## Asking first
 
@@ -71,7 +72,7 @@ Some steps always wait for your answer, whoever asked for them and whatever the 
 - quitting an app that has unsaved changes;
 - running a shell command.
 
-The confirmation appears at the target, next to Flash's cursor, with **Allow** (⌘↩) and **Deny** (Esc). It always shows at full size and full opacity, and neither the model nor a style request can change that. The rules that decide this run locally in the core, never in the model.
+The confirmation appears at the target or next to Flash's cursor, with **Allow** (⌘↩) and **Deny** (Esc). It never appears in the notch. It always shows at full size and full opacity, and neither the model nor a style request can change that. The rules that decide this run locally in the core, never in the model.
 
 Settings › Control lets you add apps Flash must never touch. It can't remove the list above.
 

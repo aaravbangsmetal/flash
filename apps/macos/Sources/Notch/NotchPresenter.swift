@@ -86,10 +86,27 @@ public final class NotchPresenter: NotchPresenting {
     /// Asks at the target, next to Flash's cursor, when the target is on a
     /// display; otherwise the notch card asks (docs/behaviour.md › Asking first).
     public func confirm(id: String, text: String, target: ScreenTarget?) async -> Bool {
-        let request = NotchConfirm(id: id, text: text, target: target)
+        let point = targetPoint(target) ?? pointerPoint() ?? screenCentre()
+        let request = NotchConfirm(id: id, text: text, target: point.map { .point($0) })
         let frame = placeConfirm(request)
         confirmFrame = frame.map { (id, $0) }
-        return await model.requestConfirm(id: id, text: text, target: target, atTarget: frame != nil)
+        return await model.requestConfirm(
+            id: id,
+            text: text,
+            target: request.target,
+            atTarget: frame != nil
+        )
+    }
+
+    private func pointerPoint() -> CGPoint? {
+        CGEvent(source: nil)?.location
+    }
+
+    private func screenCentre() -> CGPoint? {
+        guard let screen = NSScreen.main else { return nil }
+        let primaryHeight = NSScreen.screens.first { $0.frame.origin == .zero }?.frame.height
+            ?? screen.frame.maxY
+        return CGPoint(x: screen.frame.midX, y: primaryHeight - screen.frame.midY)
     }
 
     // MARK: Confirm at the target

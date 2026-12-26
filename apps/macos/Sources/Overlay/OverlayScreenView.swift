@@ -197,26 +197,17 @@ enum OverlayCanvas {
     ) {
         let shape = Path(CursorShape.path(size: side, origin: tip))
         let border = Tokens.Cursor.border * OverlayStyle.contrastScale(increased: increasedContrast)
-        var shadowed = context
-        shadowed.opacity = opacity
-        shadowed.addFilter(
-            .shadow(
-                color: Color.black.opacity(Tokens.Cursor.shadowOpacity),
-                radius: Tokens.Cursor.shadowRadius,
-                x: 0,
-                y: Tokens.Cursor.shadowOffset
-            )
+        var crisp = context
+        crisp.opacity = opacity
+        // A centred stroke twice the border wide; the fill then covers its
+        // inner half, leaving exactly `border` outside the silhouette. No
+        // blur or shadow: the pointer stays sharp over any background.
+        crisp.stroke(
+            shape,
+            with: .color(Color.white),
+            style: StrokeStyle(lineWidth: border * 2, lineJoin: .round)
         )
-        shadowed.drawLayer { layer in
-            // A centred stroke twice the border wide; the fill then covers
-            // its inner half, leaving exactly `border` outside the silhouette.
-            layer.stroke(
-                shape,
-                with: .color(Color.white),
-                style: StrokeStyle(lineWidth: border * 2, lineJoin: .round)
-            )
-            layer.fill(shape, with: .color(pointerFill(increasedContrast: increasedContrast)))
-        }
+        crisp.fill(shape, with: .color(pointerFill(increasedContrast: increasedContrast)))
     }
 
     private static func draw(
@@ -335,12 +326,12 @@ struct CursorLabelView: View {
 
     var body: some View {
         Text(text)
-            .font(.callout)
+            .font(.footnote)
             .fontWeight(.medium)
             .foregroundStyle(Color.white)
             .lineLimit(1)
             .accessibilityLabel(OverlayAccessibility.cursorLabel(text))
-            .padding(.horizontal, Tokens.Spacing.m)
+            .padding(.horizontal, Tokens.Spacing.s)
             .padding(.vertical, Tokens.Spacing.xs)
             .background {
                 Capsule(style: .continuous)
@@ -355,11 +346,6 @@ struct CursorLabelView: View {
                     )
             }
             .compositingGroup()
-            .shadow(
-                color: Color.black.opacity(Tokens.Cursor.shadowOpacity),
-                radius: Tokens.Cursor.shadowRadius,
-                y: Tokens.Cursor.shadowOffset
-            )
             .environment(\.colorScheme, .dark)
     }
 }

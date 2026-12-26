@@ -384,7 +384,7 @@ enum ToolsChecks {
         )
         let expected = ProtocolTool.all
         try expectTrue(registry.names == expected, "names \(registry.names), expected \(expected)")
-        try expectTrue(registry.names.count == 17, "expected 17 tools, got \(registry.names.count)")
+        try expectTrue(registry.names.count == 22, "expected 22 tools, got \(registry.names.count)")
         try expectTrue(registry.handler(named: "ui.drag") != nil, "ui.drag not registered")
         try expectTrue(input.posted.isEmpty && input.warps.isEmpty, "registration posted input")
     }

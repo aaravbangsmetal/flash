@@ -141,6 +141,7 @@ pub fn takes_image(kind: BrainKind) -> bool {
             | BrainKind::Bedrock
             | BrainKind::Vertex
             | BrainKind::AzureOpenai
+            | BrainKind::OpenaiRealtime
     )
 }
 
@@ -335,7 +336,7 @@ mod tests {
         assert!(takes_image(BrainKind::Vertex));
         assert!(takes_image(BrainKind::AzureOpenai));
         assert!(!takes_image(BrainKind::Codex));
-        assert!(!takes_image(BrainKind::OpenaiRealtime));
+        assert!(takes_image(BrainKind::OpenaiRealtime));
         assert!(!takes_image(BrainKind::GeminiLive));
     }
 

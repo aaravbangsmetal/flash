@@ -80,6 +80,8 @@ public enum Tokens {
     public enum Confirm {
         /// Width of the confirmation card shown at its target.
         public static let cardWidth: CGFloat = 300
+        /// Corner radius of the native alert-style confirmation panel.
+        public static let cornerRadius: CGFloat = 12
         /// Gap between the target point and the card, clearing Flash's
         /// cursor and its label.
         public static let targetGap: CGFloat = 36
@@ -90,48 +92,44 @@ public enum Tokens {
     public enum Cursor {
         /// Fallback pointer height when the system arrow's size is unknown.
         /// Slightly under the system pointer so Flash's cursor reads as its own.
-        public static let size: CGFloat = 18
+        public static let size: CGFloat = 10
         /// Flash's cursor relative to the system arrow's height.
-        public static let systemScale: CGFloat = 0.85
-        /// Soft drop shadow under the pointer so it lifts off light content.
-        public static let shadowRadius: CGFloat = 3
-        public static let shadowOffset: CGFloat = 1
-        public static let shadowOpacity: Double = 0.3
+        public static let systemScale: CGFloat = 0.36
         /// Gap to the label capsule: one 8-pt grid step.
         public static let labelGap: CGFloat = 8
         /// Shortest flight: the design's 250 ms floor.
-        public static let flightMin: TimeInterval = 0.25
+        public static let flightMin: TimeInterval = 0.06
         /// Longest flight: the design's 400 ms ceiling.
-        public static let flightMax: TimeInterval = 0.40
+        public static let flightMax: TimeInterval = 0.12
         /// Distance at which a flight reaches `flightMax`; shorter hops take
         /// proportionally less time.
         public static let flightDistance: CGFloat = 600
         /// Gentle sideways bow as a fraction of the flight distance.
-        public static let flightBow: CGFloat = 0.12
+        public static let flightBow: CGFloat = 0.01
         /// Cap on the bow in points so long flights stay close to a line.
-        public static let flightBowMax: CGFloat = 48
+        public static let flightBowMax: CGFloat = 4
         /// Fade used instead of flight when Reduce Motion is on.
-        public static let fadeDuration: TimeInterval = 0.20
+        public static let fadeDuration: TimeInterval = 0.12
         /// Hairline around glass surfaces under Increase Contrast and Reduce
         /// Transparency.
         public static let outline: CGFloat = 1.5
         /// White border drawn outside the pointer's dark fill, so it reads on
         /// dark content. The fill's tip stays exactly on the hotspot.
-        public static let border: CGFloat = 1.75
+        public static let border: CGFloat = 1.25
         /// How far the pointer's fill is lifted from pure black toward white:
         /// near-black, so the border and shadow read as one object.
-        public static let fillLift: Double = 0.1
+        public static let fillLift: Double = 0.02
         /// White hairline around the dark label capsule.
         public static let labelHairline: CGFloat = 1
         /// Faint dark fill inside the click ripple ring.
         public static let rippleFillOpacity: Double = 0.12
         /// Ring diameter at the end of a click ripple.
-        public static let rippleSize: CGFloat = 40
+        public static let rippleSize: CGFloat = 18
         /// Ring line width for a click ripple; it gets the pointer's white
         /// border on both sides.
-        public static let rippleStroke: CGFloat = 2
+        public static let rippleStroke: CGFloat = 1.0
         /// How long a click ripple lasts.
-        public static let rippleDuration: TimeInterval = 0.4
+        public static let rippleDuration: TimeInterval = 0.32
         /// Cursor size setting multipliers (`SettingsKeys.cursorSize`).
         public static let smallScale: CGFloat = 0.85
         public static let mediumScale: CGFloat = 1

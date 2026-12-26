@@ -5,7 +5,7 @@ Flash should feel like Apple made it. When in doubt, do what macOS does.
 ## Rules
 
 1. **System controls only.** Use AppKit and SwiftUI controls for buttons, toggles, pickers, text fields, forms, sidebars and menus. Don't draw your own control.
-2. **System materials only.** Use Liquid Glass (`glassEffect`) and the system materials for surfaces. Don't make your own blur, gradient, shadow or border. The exceptions are the notch shape, which is solid black so it joins the hardware notch (see [D6](decisions.md#d6-the-notch-is-home)), and Flash's cursor and its label, which are near-black with a white border and a soft shadow so they read on any background, as a pointer must.
+2. **System materials only.** Use Liquid Glass (`glassEffect`) and the system materials for surfaces. Don't make your own blur, gradient, shadow or border. The exceptions are the notch shape, which is solid black so it joins the hardware notch (see [D6](decisions.md#d6-the-notch-is-home)), and Flash's cursor and its label, which are near-black with a white border so they read on any background, as a pointer must.
 3. **System type and symbols.** SF Pro through text styles (`.body`, `.headline`…), never fixed point sizes. Icons are SF Symbols.
 4. **System colours.** The accent colour and semantic colours (`.primary`, `.secondary`, `.red`…). Never a hex value. User style requests pick from system colours only.
 5. **Tokens, not numbers.** Every size, spacing, radius and duration comes from `Design/Tokens.swift`. A new token is documented on this page in the same pull request.
@@ -22,16 +22,15 @@ It behaves like a live system surface: one black shape that always grows out of 
 | Mode | When | Shape and content |
 |---|---|---|
 | Closed | `idle` | Exactly the hardware notch, measured at run time, so nothing shows. The pill hides. |
-| Compact | `listening`, `thinking`, `acting` or `speaking` with no text to show | Widens sideways by `notch.sideWidth` on each side, at the notch's own height, like a live status. A state indicator sits on the left shoulder; the level bars (listening, speaking) or a progress indicator (thinking, working) sit on the right. |
-| Expanded | Your words while you speak, the request, steps, an answer, or a question | Drops below the notch into a card `notch.cardWidth` wide whose height is measured from its content, up to `notch.cardMaxHeight`. The band beside the notch keeps the indicator and bars in the same place; once steps show, the running step carries the activity instead of the band. On the pill, the band spans the card so the indicator lines up with the text. |
+| Compact | `listening`, `thinking`, `acting` or `speaking` | Widens sideways by `notch.sideWidth` on each side, at the notch's own height, like a live status. A state indicator sits on the left shoulder; the level bars (listening, speaking) or a progress indicator (thinking, working) sit on the right. |
 
-It drops below the notch only when there is text to show. The rule is a pure function (`NotchSurfacePlan`) and is tested.
+The live notch is compact only: it shows state and voice motion, never request text, steps, answers or questions. Text goes on screen only when the user asks for it. The surface plan stays pure (`NotchSurfacePlan`) and is tested.
 
 **Card content.** The request is the card's title (`.headline`, white). Below it, one section cross-fades in place: nothing more while you speak or Flash thinks, the steps while it works, the answer (`.body`) while it speaks, or the question with Deny (Esc) and Allow (⌘↩). Steps show a live activity indicator (`progress.indicator` with the system's variable-colour effect) while they run, then resolve calmly to a check in secondary text; only a failure uses colour. The palette is pure black with white and secondary text. Text uses system text styles only.
 
 **Hierarchy.** The route (which brain is answering) is no longer shown: it's a setting, not part of the task, and it competed with the request. Stop stays as one small icon-only bordered button (`stop.fill`, circle) next to the title. Esc Esc stops from the keyboard, but the pointer and VoiceOver need a visible way to stop, so it earns its place.
 
-**Confirmations.** A question appears at the target, next to Flash's cursor; the notch card asks only when there's no target or it's off screen. It's always full size.
+**Confirmations.** A question appears at the target or next to Flash's cursor; the notch never asks. It's always full size.
 
 - **Geometry comes from the screen.** The notch's width and height are read from `NSScreen.auxiliaryTopLeftArea`, `auxiliaryTopRightArea` and `safeAreaInsets`. They are never hardcoded per Mac model.
 - **Shape:** the top edge joins the screen edge. Each top corner is a concave shoulder that leaves the menu bar edge tangentially and turns straight down into the body. Every radius is a function of the shape's size relative to the closed notch: the shoulder grows by `notch.shoulderGrowth` per point the shape widens on each side, up to `notch.shoulderRadiusMax`, and the continuous bottom corners grow from `notch.closedCornerRadius` by `notch.cornerGrowth` per point the shape drops, up to `notch.cornerRadiusMax`. Closed, the shoulder is 0, so the shape is exactly the hardware notch. Because the radii come from the size, size and corners always animate together.
@@ -64,7 +63,7 @@ It drops below the notch only when there is text to show. The rule is a pure fun
 - **Lifetime:** marks fade after `marks.lifetime` unless they're pinned.
 - **Restyling:** "bigger", "smaller", "make it red", "move that left" or "pin that" edit marks and on-screen cards in place. Relative moves use `marks.moveStep`; "that" is the item under the pointer, else the newest item.
 - **Answers near the cursor:** a glass card with text-style sizes `s`, `m`, `l` or `xl`. It's measured and placed below and to the right of its anchor, moving left or above when there's no room, and always stays inside the visible frame.
-- **Confirmations at the target:** a glass card `confirm.cardWidth` wide, `confirm.targetGap` below the target (above it near the bottom of the screen), kept `confirm.screenInset` from every edge. It never changes size or opacity.
+- **Confirmations at the target:** a native macOS alert-style panel `confirm.cardWidth` wide with the system window background, a hairline separator and standard buttons, `confirm.targetGap` below the target (above it near the bottom of the screen), kept `confirm.screenInset` from every edge. It never changes size or opacity.
 
 ## No logo
 
@@ -130,9 +129,8 @@ Phase 0 creates `Design/Tokens.swift` with the tokens below. Add new tokens here
 | `notch.closedCornerRadius` | Bottom corners when closed, where the corner growth starts |
 | `notch.contentFadeOut`, `notch.closeHold` | Content fade-out and how long the panel stays up while closing |
 | `notch.levelResponse`, `notch.hideScale` | Easing between level samples and the pill's shrink as it hides |
-| `confirm.cardWidth`, `confirm.targetGap`, `confirm.screenInset` | Confirmation card at its target |
+| `confirm.cardWidth`, `confirm.cornerRadius`, `confirm.targetGap`, `confirm.screenInset` | Confirmation panel at its target |
 | `cursor.systemScale` | Flash's cursor relative to the system arrow |
-| `cursor.shadowRadius`, `cursor.shadowOffset`, `cursor.shadowOpacity` | Pointer shadow |
 | `cursor.rippleFillOpacity` | Faint dark fill inside the click ripple |
 | `marks.haloWidth`, `marks.haloOpacity` | Halo under mark strokes and text |
 | `marks.moveStep` | Distance a relative "move that left/right/up/down" shifts a mark or card |

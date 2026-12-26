@@ -1,6 +1,33 @@
 import AVFoundation
 import Foundation
 
+/// Voice processing exposes the input as a multi-channel buffer whose channels
+/// repeat the same processed signal. Converting that layout straight to mono
+/// can produce silence, so copy channel 0 into a plain mono buffer first.
+public enum AudioMono {
+    public static func format(for input: AVAudioFormat) -> AVAudioFormat? {
+        AVAudioFormat(
+            commonFormat: .pcmFormatFloat32,
+            sampleRate: input.sampleRate,
+            channels: 1,
+            interleaved: false
+        )
+    }
+
+    public static func buffer(from buffer: AVAudioPCMBuffer, format: AVAudioFormat) -> AVAudioPCMBuffer? {
+        let frames = Int(buffer.frameLength)
+        guard frames > 0,
+              buffer.format.commonFormat == .pcmFormatFloat32,
+              let source = buffer.floatChannelData,
+              let output = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(frames)),
+              let destination = output.floatChannelData?[0]
+        else { return nil }
+        output.frameLength = AVAudioFrameCount(frames)
+        destination.update(from: source[0], count: frames)
+        return output
+    }
+}
+
 public enum AudioLevel {
     /// RMS of each `windowFrames`-long window, averaged across channels.
     /// Runs on audio threads, so it only reads the buffer.
@@ -54,7 +81,7 @@ public struct BargeInDetector: Sendable {
     /// 0.03 RMS sits above typical echo-cancelled residual and below speech;
     /// two 20 ms frames keep the detector well inside the 150 ms budget.
     public init(
-        threshold: Float = 0.03,
+        threshold: Float = 0.06,
         requiredFrames: Int = 2,
         frameDuration: TimeInterval = 0.02
     ) {

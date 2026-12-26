@@ -180,6 +180,12 @@ enum SettingsChecks {
 
         try expectSetting(settings.currentBrain() == nil, "no model means no brain")
 
+        SettingsKeys.defaultBrainKind.write(.codex, to: defaults)
+        try expectSetting(
+            settings.currentBrain()?.kind == .codex && settings.currentBrain()?.model == "",
+            "codex needs no model"
+        )
+
         SettingsKeys.defaultBrainKind.write(.anthropic, to: defaults)
         SettingsKeys.fastModel.write("claude-test", to: defaults)
         SettingsKeys.baseURL.write("https://api.anthropic.com/", to: defaults)
