@@ -77,6 +77,7 @@ public enum AppLocator {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         let bare = trimmed.hasSuffix(".app") ? String(trimmed.dropLast(4)) : trimmed
+        guard isPlainAppName(bare) else { return nil }
         if let running = NSWorkspace.shared.runningApplications.first(where: { app in
             SystemAppLookup.matches(app, name: trimmed, bare: bare)
         }), let url = running.bundleURL {
@@ -117,7 +118,17 @@ public enum AppLocator {
         return directories
     }
 
+    /// A plain app name only: path syntax could escape the application folders.
+    nonisolated static func isPlainAppName(_ name: String) -> Bool {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed != ".", trimmed != ".." else { return false }
+        return !trimmed.contains { character in
+            character == "/" || character == "\\" || character == ":" || character == "\0"
+        }
+    }
+
     nonisolated static func urlInApplicationDirectories(name: String) -> URL? {
+        guard Self.isPlainAppName(name) else { return nil }
         let fileManager = FileManager.default
         let directories = applicationDirectories()
         for directory in directories {

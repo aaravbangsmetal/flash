@@ -8,13 +8,19 @@ import Shared
 @MainActor
 public enum FlashTools {
     private static var screenshotStores: [ScreenshotStore] = []
+    private static var elementStores: [ElementStore] = []
 
-    /// Deletes every screenshot taken in this process. The coordinator should
-    /// call this when a session ends (docs/protocol.md › screen.shot).
+    /// Ends a session's tool state: deletes every screenshot taken in this
+    /// process and drops the last `screen.read`'s element references, so a
+    /// later session can't act on a stale `#N`. The coordinator calls this
+    /// when a session ends (docs/protocol.md › screen.shot).
     public static func cleanUpTemporaryFiles() {
         // Stores stay registered so the next session's screenshots are cleaned too.
         for store in screenshotStores {
             store.cleanup()
+        }
+        for store in elementStores {
+            store.removeAll()
         }
     }
 
@@ -32,6 +38,7 @@ public enum FlashTools {
     ) {
         let permissions = permissions ?? SystemToolPermissions()
         let store = elementStore ?? ElementStore()
+        elementStores.append(store)
         let treeReader = reader ?? LiveAXTreeReader()
         let screenshots = screenshotStore ?? ScreenshotStore()
         screenshotStores.append(screenshots)
@@ -53,7 +60,12 @@ public enum FlashTools {
         registry.register(KeysTool(permissions: permissions, driver: driver, secureInput: secure))
         registry.register(ScrollTool(permissions: permissions, store: store, driver: driver))
         registry.register(DragTool(permissions: permissions, store: store, driver: driver))
-        registry.register(AppOpenTool(sleeper: sleeper))
+        registry.register(
+            AppOpenTool(
+                sleeper: sleeper,
+                blockedApps: { SettingsKeys.blockedApps.read() }
+            )
+        )
         registry.register(URLOpenTool())
         registry.register(CursorPointTool(overlay: overlay))
         registry.register(DrawMarkTool(overlay: overlay))

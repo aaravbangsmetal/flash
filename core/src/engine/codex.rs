@@ -1052,21 +1052,27 @@ fn resolve_codex_binary() -> Result<PathBuf, EngineError> {
         .ok_or_else(not_installed)
 }
 
-fn spawn_codex() -> Result<CodexProcess, EngineError> {
-    let binary = resolve_codex_binary()?;
-    let mut child = std::process::Command::new(&binary)
+/// The child runs directly with one fixed argument, never through a shell, so
+/// nothing in the environment or a path can inject another command.
+fn codex_command(binary: &std::path::Path) -> std::process::Command {
+    let mut command = std::process::Command::new(binary);
+    command
         .arg("app-server")
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .map_err(|err| {
-            if err.kind() == std::io::ErrorKind::NotFound {
-                not_installed()
-            } else {
-                EngineError::new(ErrorCode::BrainFailed, "could not start codex")
-            }
-        })?;
+        .stderr(std::process::Stdio::null());
+    command
+}
+
+fn spawn_codex() -> Result<CodexProcess, EngineError> {
+    let binary = resolve_codex_binary()?;
+    let mut child = codex_command(&binary).spawn().map_err(|err| {
+        if err.kind() == std::io::ErrorKind::NotFound {
+            not_installed()
+        } else {
+            EngineError::new(ErrorCode::BrainFailed, "could not start codex")
+        }
+    })?;
     let stdin = child
         .stdin
         .take()
@@ -1200,6 +1206,14 @@ mod tests {
         assert!(item_failed(&json!({"status": "declined"})));
         assert!(!item_failed(&json!({"status": "completed"})));
         assert!(!item_failed(&json!({})));
+    }
+
+    #[test]
+    fn the_child_runs_without_a_shell_and_one_fixed_argument() {
+        let command = codex_command(std::path::Path::new("/opt/fixture/codex"));
+        assert_eq!(command.get_program(), "/opt/fixture/codex");
+        let args: Vec<_> = command.get_args().collect();
+        assert_eq!(args, ["app-server"]);
     }
 
     #[test]

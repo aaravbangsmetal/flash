@@ -31,6 +31,9 @@ pub struct Context<'a> {
     pub screen: Option<&'a str>,
     /// The element reference most recently focused or clicked, such as `#12`.
     pub last_element: Option<&'a str>,
+    /// True when the latest `screen.read` named an app instead of reading the
+    /// frontmost one, so it says nothing about which app is in front.
+    pub screen_app_named: bool,
 }
 
 /// Decides what happens to one tool call. Pure: same call, settings and
@@ -45,15 +48,15 @@ pub fn check_with(call: &ToolCall, settings: &Settings, context: &Context<'_>) -
         return Verdict::Deny(format!("unknown tool {}", call.name));
     };
     if let Some(app) = app_target(call)
-        && settings
-            .blocked_apps
-            .iter()
-            .any(|blocked| blocked.eq_ignore_ascii_case(app))
+        && is_blocked_app(settings, &[app])
     {
         return Verdict::Deny(format!("{app} is on the never-touch list"));
     }
     if let Some(reason) = blocked_screen_app(call, settings, context) {
         return Verdict::Deny(reason);
+    }
+    if call.name == "url.open" && !is_web_url(call) {
+        return Verdict::Deny("only http and https links can be opened".to_owned());
     }
     let verdict = verdict_for(spec, call, settings, context);
     if verdict == Verdict::Allow && unknown_screen_app(call, context) {
@@ -77,19 +80,45 @@ fn blocked_screen_app(
         return None;
     }
     let app = screen_app(context.screen?)?;
-    settings
-        .blocked_apps
-        .iter()
-        .any(|blocked| app.matches(blocked))
+    is_blocked_app(settings, &[app.name.as_str(), app.bundle_id.as_str()])
         .then(|| format!("{} is on the never-touch list", app.name))
 }
 
-/// A `screen.read` without a usable app header leaves the app unknown.
+/// A `screen.read` without a usable app header leaves the app unknown. A
+/// read for a named app behind the frontmost one says nothing about which app
+/// is in front, so `ui.*` calls that can reach the frontmost app (typing,
+/// keys, scrolling and point targets) are as unknown as a missing header.
 fn unknown_screen_app(call: &ToolCall, context: &Context<'_>) -> bool {
-    acts_in_screen_app(&call.name)
-        && context
-            .screen
-            .is_some_and(|screen| screen_app(screen).is_none())
+    if !acts_in_screen_app(&call.name) {
+        return false;
+    }
+    if context
+        .screen
+        .is_some_and(|screen| screen_app(screen).is_none())
+    {
+        return true;
+    }
+    context.screen_app_named && acts_on_frontmost(call)
+}
+
+/// True for `ui.*` calls that can act on the frontmost app rather than on an
+/// element from the named app's last `screen.read`.
+fn acts_on_frontmost(call: &ToolCall) -> bool {
+    if !call.name.starts_with("ui.") {
+        return false;
+    }
+    match call.name.as_str() {
+        "ui.type" | "ui.keys" => true,
+        "ui.drag" => !(is_reference(call, "from") && is_reference(call, "to")),
+        _ => !is_reference(call, "target"),
+    }
+}
+
+fn is_reference(call: &ToolCall, key: &str) -> bool {
+    call.args
+        .get(key)
+        .and_then(Value::as_str)
+        .is_some_and(|value| value.starts_with('#'))
 }
 
 fn verdict_for(
@@ -148,6 +177,7 @@ fn ask_first_category(
     }
     match call.name.as_str() {
         "ui.press" | "ui.click" | "ui.focus" | "ui.set_value" => target_category(call, context),
+        "ui.drag" => drag_category(call, context),
         "ui.type" => {
             let focused = context
                 .last_element
@@ -178,8 +208,21 @@ fn ask_first_category(
 }
 
 fn target_category(call: &ToolCall, context: &Context<'_>) -> Option<SafetyCategory> {
+    ["target", "at", "from"]
+        .iter()
+        .find_map(|key| target_category_for(call, key, context))
+}
+
+/// The category of one target argument, by `#N` reference or by the smallest
+/// element whose frame contains a `{x, y}` point.
+fn target_category_for(
+    call: &ToolCall,
+    key: &str,
+    context: &Context<'_>,
+) -> Option<SafetyCategory> {
     let screen = context.screen?;
-    let line = if let Some(reference) = target_ref(call) {
+    let value = call.args.get(key)?;
+    let line = if let Some(reference) = value.as_str().filter(|value| value.starts_with('#')) {
         element_line(screen, reference).or_else(|| {
             context
                 .last_element
@@ -187,21 +230,62 @@ fn target_category(call: &ToolCall, context: &Context<'_>) -> Option<SafetyCateg
                 .and_then(|last| element_line(screen, last))
         })?
     } else {
-        let (x, y) = target_point(call)?;
+        let map = value.as_object()?;
+        let x = map.get("x")?.as_f64()?;
+        let y = map.get("y")?.as_f64()?;
+        if !(x.is_finite() && y.is_finite()) {
+            return None;
+        }
         element_line_at(screen, x, y)?
     };
     category_of_line(line)
 }
 
-/// A point target (`{x, y}`) applies the same rules as the element under it:
-/// the smallest element whose frame contains the point.
-fn target_point(call: &ToolCall) -> Option<(f64, f64)> {
-    ["target", "at", "from"].iter().find_map(|key| {
-        let map = call.args.get(*key)?.as_object()?;
-        let x = map.get("x")?.as_f64()?;
-        let y = map.get("y")?.as_f64()?;
-        (x.is_finite() && y.is_finite()).then_some((x, y))
-    })
+/// `ui.drag` touches both ends, so either endpoint can trigger an asking-first
+/// category. The most sensitive category wins when both do.
+fn drag_category(call: &ToolCall, context: &Context<'_>) -> Option<SafetyCategory> {
+    let from = target_category_for(call, "from", context);
+    let to = target_category_for(call, "to", context);
+    [from, to]
+        .into_iter()
+        .flatten()
+        .min_by_key(|category| match category {
+            SafetyCategory::Credentials => 0,
+            SafetyCategory::Purchase => 1,
+            SafetyCategory::Send => 2,
+            SafetyCategory::Delete => 3,
+            SafetyCategory::QuitUnsaved => 4,
+            _ => 5,
+        })
+}
+
+/// The `#N` reference a target argument resolves to, including a point mapped
+/// to the smallest element whose frame contains it. Used to remember what
+/// `ui.focus` or `ui.click` made the focused element.
+pub(crate) fn target_reference(call: &ToolCall, screen: Option<&str>) -> Option<String> {
+    for key in ["target", "at", "from"] {
+        let Some(value) = call.args.get(key) else {
+            continue;
+        };
+        if let Some(reference) = value.as_str().filter(|value| value.starts_with('#')) {
+            return Some(reference.to_owned());
+        }
+        let Some(map) = value.as_object() else {
+            continue;
+        };
+        let (Some(x), Some(y)) = (
+            map.get("x").and_then(Value::as_f64),
+            map.get("y").and_then(Value::as_f64),
+        ) else {
+            continue;
+        };
+        if !(x.is_finite() && y.is_finite()) {
+            continue;
+        }
+        let line = screen.and_then(|screen| element_line_at(screen, x, y))?;
+        return line_reference(line).map(str::to_owned);
+    }
+    None
 }
 
 fn element_line_at(screen: &str, x: f64, y: f64) -> Option<&str> {
@@ -226,11 +310,14 @@ fn element_line_at(screen: &str, x: f64, y: f64) -> Option<&str> {
 
 /// True for an element line that starts with `#N ` and not a plain value.
 fn has_element_reference(line: &str) -> bool {
-    let Some(rest) = line.strip_prefix('#') else {
-        return false;
-    };
+    line_reference(line).is_some()
+}
+
+/// The `#N` at the start of an element line.
+fn line_reference(line: &str) -> Option<&str> {
+    let rest = line.strip_prefix('#')?;
     let digits = rest.chars().take_while(char::is_ascii_digit).count();
-    digits > 0 && rest[digits..].starts_with(' ')
+    (digits > 0 && rest[digits..].starts_with(' ')).then(|| &line[..digits + 1])
 }
 
 fn category_of_line(line: &str) -> Option<SafetyCategory> {
@@ -308,15 +395,6 @@ fn has_sensitive_arg(args: &Value) -> bool {
                     | "security_code"
             )
         })
-    })
-}
-
-fn target_ref(call: &ToolCall) -> Option<&str> {
-    ["target", "at", "from"].iter().find_map(|key| {
-        call.args
-            .get(*key)
-            .and_then(Value::as_str)
-            .filter(|value| value.starts_with('#'))
     })
 }
 
@@ -484,6 +562,48 @@ fn app_target(call: &ToolCall) -> Option<&str> {
         .and_then(Value::as_str)
 }
 
+/// Names are compared without surrounding space or a trailing `.app`, so
+/// `" Mail.app "` and `"mail"` are the same entry.
+fn normalize_app(value: &str) -> String {
+    let trimmed = value.trim().to_ascii_lowercase();
+    trimmed
+        .strip_suffix(".app")
+        .unwrap_or(trimmed.as_str())
+        .trim()
+        .to_owned()
+}
+
+fn is_blocked_app(settings: &Settings, candidates: &[&str]) -> bool {
+    let candidates: Vec<String> = candidates
+        .iter()
+        .map(|value| normalize_app(value))
+        .filter(|value| !value.is_empty())
+        .collect();
+    settings.blocked_apps.iter().any(|blocked| {
+        let blocked = normalize_app(blocked);
+        !blocked.is_empty() && candidates.contains(&blocked)
+    })
+}
+
+/// `url.open` is for web links only; other schemes can launch apps or run
+/// services, bypassing the blocked app list and the gate's categories.
+fn is_web_url(call: &ToolCall) -> bool {
+    let Some(raw) = call.args.get("url").and_then(Value::as_str) else {
+        return false;
+    };
+    let trimmed = raw.trim();
+    let Some((scheme, rest)) = trimmed.split_once(':') else {
+        return false;
+    };
+    rest.starts_with("//")
+        && rest.len() > 2
+        && !scheme.is_empty()
+        && scheme
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'-' | b'.'))
+        && matches!(scheme.to_ascii_lowercase().as_str(), "http" | "https")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -614,6 +734,7 @@ mod tests {
         let ctx = Context {
             screen: Some(screen()),
             last_element: None,
+            screen_app_named: false,
         };
         assert_eq!(
             check_with(&call("ui.press", json!({"target": "#5"})), &settings, &ctx),
@@ -647,6 +768,7 @@ mod tests {
         let ctx = Context {
             screen: Some(screen()),
             last_element: None,
+            screen_app_named: false,
         };
         for (target, expected) in [
             ("#5", "Send this?"),
@@ -676,6 +798,7 @@ mod tests {
         let ctx = Context {
             screen: Some("app \"Notes\" com.apple.Notes\n#12 button Remove tag"),
             last_element: None,
+            screen_app_named: false,
         };
         assert_eq!(
             check_with(
@@ -701,6 +824,7 @@ mod tests {
         let focused = Context {
             screen: Some(screen()),
             last_element: Some("#8"),
+            screen_app_named: false,
         };
         assert_eq!(
             check_with(
@@ -713,6 +837,7 @@ mod tests {
         let plain = Context {
             screen: Some(screen()),
             last_element: Some("#2"),
+            screen_app_named: false,
         };
         assert_eq!(
             check_with(
@@ -748,6 +873,7 @@ mod tests {
         let with = |screen| Context {
             screen: Some(screen),
             last_element: None,
+            screen_app_named: false,
         };
         for combo in ["return", "cmd+return", "Enter", "shift + enter"] {
             assert_eq!(
@@ -848,6 +974,7 @@ mod tests {
         let ctx = Context {
             screen: Some(framed()),
             last_element: None,
+            screen_app_named: false,
         };
         let by_reference = check_with(&call("ui.click", json!({"target": "#3"})), &settings, &ctx);
         let by_point = check_with(
@@ -879,6 +1006,7 @@ mod tests {
         let ctx = Context {
             screen: Some(framed()),
             last_element: None,
+            screen_app_named: false,
         };
         assert_eq!(
             check_with(
@@ -913,6 +1041,7 @@ mod tests {
         let ctx = Context {
             screen: Some(nested),
             last_element: None,
+            screen_app_named: false,
         };
         assert_eq!(
             check_with(
@@ -949,6 +1078,7 @@ mod tests {
         let ctx = Context {
             screen: Some(framed()),
             last_element: None,
+            screen_app_named: false,
         };
         for (name, args) in [
             ("ui.press", json!({"target": "#3"})),
@@ -999,6 +1129,7 @@ mod tests {
         let ctx = Context {
             screen: Some(framed()),
             last_element: None,
+            screen_app_named: false,
         };
         for blocked in ["Compose", "com.example.compose", "COMPOSE"] {
             let settings = Settings {
@@ -1021,6 +1152,7 @@ mod tests {
         let legacy = Context {
             screen: Some("#1 window Notes\n#2 button Cancel\n#5 button Send"),
             last_element: None,
+            screen_app_named: false,
         };
         assert_eq!(
             check_with(
@@ -1067,6 +1199,7 @@ mod tests {
         let malformed = Context {
             screen: Some("app Notes\n#1 window Notes\n#2 button Cancel"),
             last_element: None,
+            screen_app_named: false,
         };
         assert_eq!(
             check_with(
@@ -1081,5 +1214,203 @@ mod tests {
             check_with(&call("screen.read", json!({})), &settings, &legacy),
             Verdict::Allow
         );
+    }
+
+    #[test]
+    fn blocked_apps_match_trimmed_names_and_app_suffixes() {
+        for (blocked, name) in [
+            ("Mail", " mail.app "),
+            ("Mail.app", "Mail"),
+            ("com.apple.mail", "COM.APPLE.MAIL.APP"),
+            ("  com.apple.mail  ", "com.apple.mail"),
+        ] {
+            let settings = Settings {
+                blocked_apps: vec![blocked.into()],
+                ..Settings::default()
+            };
+            assert!(
+                matches!(
+                    check(&call("app.open", json!({"name": name})), &settings),
+                    Verdict::Deny(_)
+                ),
+                "blocked {blocked:?} vs {name:?}"
+            );
+        }
+        let settings = Settings {
+            blocked_apps: vec!["Compose.app".into()],
+            ..Settings::default()
+        };
+        let ctx = Context {
+            screen: Some(framed()),
+            last_element: None,
+            screen_app_named: false,
+        };
+        assert!(matches!(
+            check_with(&call("ui.type", json!({"text": "hello"})), &settings, &ctx),
+            Verdict::Deny(_)
+        ));
+    }
+
+    #[test]
+    fn url_open_allows_only_web_links() {
+        let settings = Settings::default();
+        for url in [
+            "https://example.com/a",
+            "http://localhost:8080/x",
+            "HTTPS://Example.com",
+        ] {
+            assert_eq!(
+                check(&call("url.open", json!({"url": url})), &settings),
+                Verdict::Allow,
+                "{url}"
+            );
+        }
+        for url in [
+            "file:///Applications/Mail.app",
+            "javascript:alert(1)",
+            "shortcuts://run-shortcut?name=Run",
+            "x-apple.systempreferences:com.apple.preference.security",
+            "mailto:someone@example.com",
+            "example.com",
+            "",
+            "https:",
+            "http:example.com",
+        ] {
+            assert!(
+                matches!(
+                    check(&call("url.open", json!({"url": url})), &settings),
+                    Verdict::Deny(_)
+                ),
+                "{url}"
+            );
+        }
+    }
+
+    #[test]
+    fn dragging_onto_sensitive_targets_asks_even_in_takeover_mode() {
+        let takeover = Settings {
+            control_mode: ControlMode::Takeover,
+            ..Settings::default()
+        };
+        let ctx = Context {
+            screen: Some(framed()),
+            last_element: None,
+            screen_app_named: false,
+        };
+        for settings in [Settings::default(), takeover.clone()] {
+            assert_eq!(
+                check_with(
+                    &call("ui.drag", json!({"from": "#6", "to": "#4"})),
+                    &settings,
+                    &ctx
+                ),
+                Verdict::Ask("Delete this?".into())
+            );
+            assert_eq!(
+                check_with(
+                    &call("ui.drag", json!({"from": "#3", "to": "#6"})),
+                    &settings,
+                    &ctx
+                ),
+                Verdict::Ask("Send this?".into())
+            );
+            assert_eq!(
+                check_with(
+                    &call(
+                        "ui.drag",
+                        json!({"from": {"x": 150, "y": 660}, "to": {"x": 300, "y": 300}})
+                    ),
+                    &settings,
+                    &ctx
+                ),
+                Verdict::Ask("Delete this?".into())
+            );
+        }
+        assert_eq!(
+            check_with(
+                &call("ui.drag", json!({"from": "#2", "to": "#6"})),
+                &takeover,
+                &ctx
+            ),
+            Verdict::Allow
+        );
+    }
+
+    #[test]
+    fn a_named_background_read_leaves_frontmost_actions_unknown() {
+        let settings = Settings::default();
+        let named = Context {
+            screen: Some(framed()),
+            last_element: None,
+            screen_app_named: true,
+        };
+        for (name, args) in [
+            ("ui.type", json!({"text": "hello"})),
+            ("ui.keys", json!({"combo": "cmd+s"})),
+            ("ui.scroll", json!({"dx": 0, "dy": 20})),
+            ("ui.click", json!({"target": {"x": 300, "y": 300}})),
+        ] {
+            assert_eq!(
+                check_with(&call(name, args), &settings, &named),
+                Verdict::Ask(UNKNOWN_APP_QUESTION.into()),
+                "{name}"
+            );
+        }
+        let takeover = Settings {
+            control_mode: ControlMode::Takeover,
+            ..Settings::default()
+        };
+        assert_eq!(
+            check_with(
+                &call("ui.drag", json!({"from": "#2", "to": {"x": 300, "y": 300}})),
+                &takeover,
+                &named
+            ),
+            Verdict::Ask(UNKNOWN_APP_QUESTION.into())
+        );
+        // Element references point at the named app's own elements.
+        assert_eq!(
+            check_with(
+                &call("ui.press", json!({"target": "#2"})),
+                &settings,
+                &named
+            ),
+            Verdict::Allow
+        );
+        // A more specific category still wins over the unknown app.
+        assert_eq!(
+            check_with(
+                &call("ui.click", json!({"target": {"x": 800, "y": 660}})),
+                &settings,
+                &named
+            ),
+            Verdict::Ask("Send this?".into())
+        );
+        // Overlay tools never act in the app.
+        assert_eq!(
+            check_with(
+                &call("cursor.point", json!({"target": "#3"})),
+                &settings,
+                &named
+            ),
+            Verdict::Allow
+        );
+    }
+
+    #[test]
+    fn target_reference_resolves_points_to_the_smallest_element() {
+        let point_call = call("ui.click", json!({"target": {"x": 800, "y": 660}}));
+        assert_eq!(
+            target_reference(&point_call, Some(framed())).as_deref(),
+            Some("#3")
+        );
+        let reference = call("ui.focus", json!({"target": "#12"}));
+        assert_eq!(
+            target_reference(&reference, Some(framed())).as_deref(),
+            Some("#12")
+        );
+        let empty = call("ui.click", json!({"target": {"x": 5000, "y": 5000}}));
+        assert_eq!(target_reference(&empty, Some(framed())), None);
+        assert_eq!(target_reference(&point_call, None), None);
     }
 }

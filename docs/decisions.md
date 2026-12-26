@@ -373,3 +373,18 @@ Format: **context**, **decision**, **consequences**.
   - The Xcode 27 deprecation warning is gone, release builds are faster and the host-side toolchain is simpler.
   - Intel Macs running macOS 26 get no release build or update; Sparkle doesn't offer the arm64 item. Supporting them again means restoring the second slice in `scripts/package` and the workflow and adding an `x86_64` appcast item.
   - Resolves #11.
+
+## D34. Security review hardening (P4.1)
+
+- **Context:** P4.1 reviewed the safety gate, untrusted input, keys, logs, temporary files, transports, the Codex child, cloud speech, auto-update, CI and entitlements. Several real bypasses were found: `app.open` names like `" Mail.app "` skipped the blocked list, `url.open` could open `file://` or `shortcuts://` links, a point click or focus on a password field wasn't remembered for the next `ui.type`, `ui.drag` never checked its endpoints, a `screen.read` for a named background app made frontmost actions look known, and an untrusted Accessibility role could inject a new line into the compact screen text. Release scripts also interpolated tag expressions into shell scripts and accepted any version string.
+- **Decision:**
+  - The core gate normalises blocked-app entries (trim, case-insensitive, trailing `.app`) for `app.open` and the latest `screen.read`; `url.open` allows only `http`/`https`; `ui.drag` checks both endpoints for the asking-first categories; point targets feed the focused-element memory; and a named `screen.read` makes `ui.*` calls that can reach the frontmost app ask the unknown-app question.
+  - `AppOpenTool` re-checks the resolved bundle id, display name, bundle name and file name against the same `SettingsKeys.blockedApps` list, because only the app can resolve a display name to a bundle id. `AppLocator` accepts plain app names only, so path syntax can't resolve outside the application folders.
+  - `AXCompactor.roleLabel` keeps only ASCII letters and digits. `FlashTools.cleanUpTemporaryFiles()` also clears registered `ElementStore`s at session end.
+  - `scripts/bundle` requires an HTTPS feed with a 32-byte base64 EdDSA public key; `scripts/package` rejects unsafe version and build strings; `release.yml` grants write permission per job and passes tag, version and build values through environment variables.
+  - Findings that need a protocol change or another module (TOCTOU and frontmost-app signal, protocol wording for named reads, Codex sandbox verification, Keychain accessibility class, notary keychain profile, history) are listed in [SECURITY](../SECURITY.md) and tracked as follow-up issues.
+- **Consequences:**
+  - Every fix has a pure test in `core/src/gate.rs`, `core/src/session.rs` or `ToolsChecks`; no live input, app launch or network is used.
+  - Blocked apps are enforced twice for `app.open` (core and app) and `url.open` no longer opens apps, so the never-touch list holds for name and bundle-id entries.
+  - A model that reads a background app by name and then types or clicks at a point gets one confirmation first; element-reference actions in that app are unchanged.
+  - Accessibility role labels are plainer (punctuation stripped) but the gate sees the same role words.

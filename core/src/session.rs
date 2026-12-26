@@ -85,6 +85,10 @@ pub struct Session {
     next_id: u64,
     waker: Option<Arc<dyn Fn() + Send + Sync>>,
     screen: Option<String>,
+    /// True when the latest successful `screen.read` named an app.
+    screen_named: bool,
+    /// Whether the in-flight `screen.read` named an app, for when it returns.
+    in_flight_screen_named: Option<bool>,
     recent_steps: Vec<RecentStep>,
     last_element: Option<String>,
     call_names: HashMap<String, String>,
@@ -149,6 +153,8 @@ impl Session {
             next_id: 0,
             waker: None,
             screen: None,
+            screen_named: false,
+            in_flight_screen_named: None,
             recent_steps: Vec::new(),
             last_element: None,
             call_names: HashMap::new(),
@@ -383,6 +389,8 @@ impl Session {
 
     fn reset_session_context(&mut self) {
         self.screen = None;
+        self.screen_named = false;
+        self.in_flight_screen_named = None;
         self.recent_steps.clear();
         self.last_element = None;
         self.dropped.clear();
@@ -666,6 +674,7 @@ impl Session {
         gate::Context {
             screen: self.screen.as_deref(),
             last_element: self.last_element.as_deref(),
+            screen_app_named: self.screen_named,
         }
     }
 
@@ -981,13 +990,21 @@ impl Session {
         self.labels.insert(id.clone(), pending.label.clone());
         self.call_names
             .insert(id.clone(), pending.call.name.clone());
+        if pending.call.name == "screen.read" {
+            let named = pending
+                .call
+                .args
+                .get("app")
+                .and_then(Value::as_str)
+                .is_some_and(|app| !app.trim().is_empty());
+            self.in_flight_screen_named = Some(named);
+        }
         if matches!(
             pending.call.name.as_str(),
             "ui.press" | "ui.click" | "ui.focus" | "ui.set_value"
-        ) && let Some(reference) = pending.call.args.get("target").and_then(Value::as_str)
-            && reference.starts_with('#')
+        ) && let Some(reference) = gate::target_reference(&pending.call, self.screen.as_deref())
         {
-            self.last_element = Some(reference.to_owned());
+            self.last_element = Some(reference);
         }
         self.in_flight = Some(id);
         let mut events = self.set(SessionState::Acting);
@@ -1026,11 +1043,17 @@ impl Session {
         } else {
             StepStatus::Failed
         };
+        let named_read = if name.as_deref() == Some("screen.read") {
+            self.in_flight_screen_named.take().unwrap_or(false)
+        } else {
+            false
+        };
         if name.as_deref() == Some("screen.read")
             && ok
             && let Some(text) = screen_text(&output)
         {
             self.screen = Some(text);
+            self.screen_named = named_read;
         }
         self.remember_step(&label, status);
         let explained = if ok {
@@ -2553,7 +2576,7 @@ mod tests {
             EngineEvent::ToolCall(ToolCall {
                 id: "m1".into(),
                 name: "url.open".into(),
-                args: json!({"url": "file:///Users/me/Downloads"}),
+                args: json!({"url": "https://example.com/downloads"}),
             }),
             EngineEvent::TextDelta("Opened.".into()),
             EngineEvent::Finished,
@@ -3078,5 +3101,176 @@ mod tests {
         assert!(read_result.iter().any(
             |event| matches!(event, Outbound::Say { text, .. } if text.contains("never-touch"))
         ));
+    }
+
+    #[test]
+    fn a_named_background_read_asks_before_typing_into_the_frontmost_app() {
+        let script = vec![
+            EngineEvent::ToolCall(ToolCall {
+                id: "call_read".into(),
+                name: "screen.read".into(),
+                args: json!({"app": "Notes"}),
+            }),
+            EngineEvent::ToolCall(ToolCall {
+                id: "call_type".into(),
+                name: "ui.type".into(),
+                args: json!({"text": "hello"}),
+            }),
+            EngineEvent::Finished,
+        ];
+        let mut session = Session::new(scripted_with(script));
+        hello(&mut session, &all_tools());
+        session.handle(Inbound::SessionStart);
+        session.handle(Inbound::Config {
+            brain: Some(brain()),
+            settings: Settings::default(),
+            speech: None,
+        });
+        let events = session.handle(Inbound::UserFinal {
+            text: "write hello".into(),
+        });
+        assert_eq!(tool_calls(&events)[0].1, "screen.read");
+        let read_result = session.handle(Inbound::ToolResult {
+            id: "call_read".into(),
+            ok: true,
+            output: json!(
+                "app \"Notes\" com.apple.Notes\n#1 window \"Notes\" @0,0,400,300\n#2 button \"Done\" @10,10,60,30"
+            ),
+            error: None,
+        });
+        assert!(
+            tool_calls(&read_result).is_empty(),
+            "named read must not let typing reach the frontmost app without asking: {read_result:?}"
+        );
+        assert!(
+            read_result.iter().any(|event| matches!(
+                event,
+                Outbound::Confirm { text, .. }
+                    if text == "I can't tell which app is on screen. Continue?"
+            )),
+            "{read_result:?}"
+        );
+
+        // An unqualified read of the frontmost app clears the unknown state.
+        let script = vec![
+            EngineEvent::ToolCall(ToolCall {
+                id: "call_named".into(),
+                name: "screen.read".into(),
+                args: json!({"app": "Notes"}),
+            }),
+            EngineEvent::ToolCall(ToolCall {
+                id: "call_front".into(),
+                name: "screen.read".into(),
+                args: json!({}),
+            }),
+            EngineEvent::ToolCall(ToolCall {
+                id: "call_type".into(),
+                name: "ui.type".into(),
+                args: json!({"text": "hello"}),
+            }),
+            EngineEvent::Finished,
+        ];
+        let mut session = Session::new(scripted_with(script));
+        hello(&mut session, &all_tools());
+        session.handle(Inbound::SessionStart);
+        session.handle(Inbound::Config {
+            brain: Some(brain()),
+            settings: Settings::default(),
+            speech: None,
+        });
+        session.handle(Inbound::UserFinal {
+            text: "write hello".into(),
+        });
+        session.handle(Inbound::ToolResult {
+            id: "call_named".into(),
+            ok: true,
+            output: json!(
+                "app \"Notes\" com.apple.Notes\n#1 window \"Notes\" @0,0,400,300\n#2 button \"Done\" @10,10,60,30"
+            ),
+            error: None,
+        });
+        let next = session.handle(Inbound::ToolResult {
+            id: "call_front".into(),
+            ok: true,
+            output: json!(
+                "app \"Notes\" com.apple.Notes\n#1 window \"Notes\" @0,0,400,300\n#2 button \"Done\" @10,10,60,30"
+            ),
+            error: None,
+        });
+        let calls = tool_calls(&next);
+        assert_eq!(calls.len(), 1, "{next:?}");
+        assert_eq!(calls[0].1, "ui.type");
+    }
+
+    #[test]
+    fn a_point_click_remembers_the_password_field_so_typing_asks() {
+        let script = vec![
+            EngineEvent::ToolCall(ToolCall {
+                id: "call_read".into(),
+                name: "screen.read".into(),
+                args: json!({}),
+            }),
+            EngineEvent::ToolCall(ToolCall {
+                id: "call_click".into(),
+                name: "ui.click".into(),
+                args: json!({"target": {"x": 150, "y": 110}}),
+            }),
+            EngineEvent::ToolCall(ToolCall {
+                id: "call_type".into(),
+                name: "ui.type".into(),
+                args: json!({"text": "hunter2"}),
+            }),
+            EngineEvent::Finished,
+        ];
+        let mut session = Session::new(scripted_with(script));
+        hello(&mut session, &all_tools());
+        session.handle(Inbound::SessionStart);
+        session.handle(Inbound::Config {
+            brain: Some(brain()),
+            settings: Settings::default(),
+            speech: None,
+        });
+        session.handle(Inbound::UserFinal {
+            text: "sign in".into(),
+        });
+        let read = session.handle(Inbound::ToolResult {
+            id: "call_read".into(),
+            ok: true,
+            output: json!(
+                "app \"Login\" com.example.login\n#1 window \"Sign in\" @0,0,400,300\n#2 field \"Password\" @100,100,200,30"
+            ),
+            error: None,
+        });
+        let click_confirm = read
+            .iter()
+            .find_map(|event| match event {
+                Outbound::Confirm { id, text, .. } => Some((id.clone(), text.clone())),
+                _ => None,
+            })
+            .expect("click on the password field asks first");
+        assert_eq!(click_confirm.1, "Use this password or payment field?");
+        let allowed = session.handle(Inbound::ConfirmResult {
+            id: click_confirm.0,
+            allow: true,
+        });
+        let calls = tool_calls(&allowed);
+        assert_eq!(calls[0].1, "ui.click");
+        let typed = session.handle(Inbound::ToolResult {
+            id: "call_click".into(),
+            ok: true,
+            output: Value::Null,
+            error: None,
+        });
+        assert!(
+            tool_calls(&typed).is_empty(),
+            "typing after a point click on the password field must ask: {typed:?}"
+        );
+        assert!(
+            typed.iter().any(|event| matches!(
+                event,
+                Outbound::Confirm { text, .. } if text == "Use this password or payment field?"
+            )),
+            "{typed:?}"
+        );
     }
 }

@@ -332,22 +332,22 @@ public enum AXCompactor {
         return line
     }
 
+    /// Lowercase words from an Accessibility role. Only ASCII letters and
+    /// digits survive, so an untrusted role string can't add quotes, spaces,
+    /// a frame or a new line that forges an element line in the compact text.
     static func roleLabel(_ role: String) -> String {
         var raw = role
         if raw.hasPrefix("AX") {
             raw.removeFirst(2)
         }
-        if raw.isEmpty {
-            return "element"
-        }
         var label = ""
-        for (index, character) in raw.enumerated() {
-            if character.isUppercase, index > 0, !label.hasSuffix(" ") {
+        for character in raw where character.isASCII && (character.isLetter || character.isNumber) {
+            if character.isUppercase, !label.isEmpty, !label.hasSuffix(" ") {
                 label.append(" ")
             }
             label.append(contentsOf: character.lowercased())
         }
-        return label
+        return label.isEmpty ? "element" : label
     }
 
     static func clean(_ raw: String?) -> String? {
