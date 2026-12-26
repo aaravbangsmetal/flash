@@ -74,6 +74,8 @@ These rules come before features. A change that breaks one needs a [decision](de
 7. **Short replies.** Use the shortest tool-call format, low reasoning effort for the fast model, and speak the first sentence as soon as it exists.
 8. **Safety in microseconds.** The safety gate is local rules, not a model. Flash's cursor starts flying while the gate checks.
 
+Run `scripts/speed` for fixture and local measurements of these rules, and `scripts/speed live <route>` for one live-provider row. Measured results are in [evidence](evidence.md#p27-speed-run); the harness is in [tests/e2e/speed](../tests/e2e/speed/README.md).
+
 ## Target feel
 
 These are estimates until phase 2's speed run measures them. Measured numbers go in [evidence](evidence.md), never here.
