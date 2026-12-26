@@ -77,6 +77,13 @@ public struct OverlayStageView: View {
             }
             .frame(width: screen.frame.width, height: screen.frame.height)
             .clipped()
+            // The canvas draws the pointer, ripples and marks; VoiceOver gets
+            // the marks it can't otherwise read, and nothing decorative.
+            .accessibilityRepresentation {
+                ForEach(contents.marks) { mark in
+                    Text(OverlayAccessibility.markLabel(mark))
+                }
+            }
 
             ForEach(contents.texts) { text in
                 let opacity = contents.textOpacity(text, at: now)
@@ -305,6 +312,7 @@ struct OnScreenTextCard: View {
             .foregroundStyle(text.color.color)
             .multilineTextAlignment(.leading)
             .fixedSize(horizontal: false, vertical: true)
+            .accessibilityLabel(OverlayAccessibility.textCardLabel(text.text))
             .padding(Tokens.Spacing.m)
             .frame(width: Tokens.Marks.textWidth, alignment: .leading)
             .overlayGlass(
@@ -331,6 +339,7 @@ struct CursorLabelView: View {
             .fontWeight(.medium)
             .foregroundStyle(Color.white)
             .lineLimit(1)
+            .accessibilityLabel(OverlayAccessibility.cursorLabel(text))
             .padding(.horizontal, Tokens.Spacing.m)
             .padding(.vertical, Tokens.Spacing.xs)
             .background {
