@@ -1,0 +1,2 @@
+{"type":"response.created","response":{"id":"resp_cancel","status":"in_progress"}}
+{"type":"response.output_audio.delta","response_id":"resp_cancel","delta":"AAAA"}

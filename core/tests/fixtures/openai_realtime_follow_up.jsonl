@@ -1,0 +1,3 @@
+{"type":"response.created","response":{"id":"resp_after","status":"in_progress"}}
+{"type":"response.output_audio.delta","response_id":"resp_after","delta":"BAUG"}
+{"type":"response.done","response":{"id":"resp_after","status":"completed","output":[{"type":"message"}]}}

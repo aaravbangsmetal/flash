@@ -1,0 +1,6 @@
+{"type":"response.created","response":{"id":"resp_tool","status":"in_progress"}}
+{"type":"response.output_audio.delta","response_id":"resp_tool","delta":"AAAA"}
+{"type":"response.output_item.added","output_index":0,"item":{"id":"item_1","type":"function_call","call_id":"call_open","name":"app_open","arguments":""}}
+{"type":"response.function_call_arguments.delta","item_id":"item_1","call_id":"call_open","delta":"{\"name\":"}
+{"type":"response.function_call_arguments.done","item_id":"item_1","call_id":"call_open","name":"app_open","arguments":"{\"name\":\"Notes\"}"}
+{"type":"response.done","response":{"id":"resp_tool","status":"completed","output":[{"type":"function_call","id":"item_1","call_id":"call_open","name":"app_open","arguments":"{\"name\":\"Notes\"}"}]}}

@@ -1,0 +1,6 @@
+{"type":"session.created","session":{"id":"sess_1"}}
+{"type":"session.updated","session":{"id":"sess_1"}}
+{"type":"response.created","response":{"id":"resp_1","status":"in_progress"}}
+{"type":"response.output_audio.delta","response_id":"resp_1","item_id":"msg_1","delta":"AAAA"}
+{"type":"response.output_audio.delta","response_id":"resp_1","item_id":"msg_1","delta":"AQUC"}
+{"type":"response.done","response":{"id":"resp_1","status":"completed","output":[{"type":"message","id":"msg_1"}]}}

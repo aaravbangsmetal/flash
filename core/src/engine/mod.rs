@@ -9,11 +9,15 @@
 
 pub mod anthropic;
 mod config;
+pub mod gemini_live;
 pub mod http;
+pub mod live;
 pub mod models;
 pub mod openai_compatible;
+pub mod openai_realtime;
 pub mod sse;
 pub mod stream;
+pub mod ws;
 
 use crate::catalog::ToolSpec;
 use crate::prompt::TurnContext;
@@ -53,6 +57,8 @@ pub struct ToolOutcome {
 pub enum EngineEvent {
     /// A chunk of answer text, streamed as it arrives.
     TextDelta(String),
+    /// Live engines: base64 PCM16 speech to play at `rate` Hz.
+    Audio { pcm16: String, rate: u32 },
     /// A complete tool call. The core may send the next one before the model
     /// has finished writing.
     ToolCall(ToolCall),
@@ -99,6 +105,23 @@ pub trait Engine: Send {
     fn on_tool_result(&mut self, _outcome: &ToolOutcome) {}
     /// Lets the core wake its thread when an event arrives.
     fn set_waker(&mut self, _waker: Waker) {}
+    /// Live engines: one base64 PCM16 microphone chunk at `rate` Hz.
+    fn audio(&mut self, _pcm16: &str, _rate: u32) {}
+    /// Gemini Live: one base64 JPEG screen frame.
+    fn frame(&mut self, _jpeg: &str, _width: u32, _height: u32) {}
+    /// Whether the engine consumes `user.audio`.
+    fn takes_audio(&self) -> bool {
+        false
+    }
+    /// Whether the engine consumes `user.frame`.
+    fn takes_video(&self) -> bool {
+        false
+    }
+}
+
+/// Routes that keep a live audio connection open for the whole session.
+pub fn is_live(kind: BrainKind) -> bool {
+    matches!(kind, BrainKind::OpenaiRealtime | BrainKind::GeminiLive)
 }
 
 /// Builds the engine for a brain config. The caller then calls
@@ -121,6 +144,8 @@ pub fn build(_config: &BrainConfig, _tools: &[ToolSpec]) -> Result<Box<dyn Engin
     match _config.kind {
         BrainKind::OpenaiCompatible => Ok(Box::new(openai_compatible::OpenAiCompatible::new())),
         BrainKind::Anthropic => Ok(Box::new(anthropic::Anthropic::new())),
+        BrainKind::OpenaiRealtime => Ok(Box::new(openai_realtime::OpenAiRealtime::new())),
+        BrainKind::GeminiLive => Ok(Box::new(gemini_live::GeminiLive::new())),
         other => Err(EngineError::new(
             ErrorCode::BrainFailed,
             format!("{} is not available in this build", other.as_str()),
@@ -317,6 +342,20 @@ mod tests {
             .send_turn(&Turn::new("something else"))
             .expect("send");
         assert!(names(&engine).is_empty());
+    }
+
+    #[test]
+    fn build_accepts_the_live_routes() {
+        let realtime = build(&config(BrainKind::OpenaiRealtime), &[]).expect("realtime");
+        assert!(realtime.takes_audio());
+        assert!(!realtime.takes_video());
+        let live = build(&config(BrainKind::GeminiLive), &[]).expect("gemini live");
+        assert!(live.takes_audio());
+        assert!(live.takes_video());
+        assert!(is_live(BrainKind::OpenaiRealtime));
+        assert!(is_live(BrainKind::GeminiLive));
+        assert!(!is_live(BrainKind::OpenaiCompatible));
+        assert!(!is_live(BrainKind::Anthropic));
     }
 
     #[test]

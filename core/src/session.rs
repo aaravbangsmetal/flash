@@ -33,6 +33,10 @@ const MAX_RECENT_STEPS: usize = 12;
 /// model can't act or spend forever.
 const MAX_CALLS_PER_TURN: usize = 40;
 
+/// `user.audio` carries mono 16-bit PCM between 8 and 48 kHz.
+const AUDIO_MIN_RATE: u32 = 8_000;
+const AUDIO_MAX_RATE: u32 = 48_000;
+
 type Factory =
     Box<dyn Fn(&BrainConfig, &[ToolSpec]) -> Result<Box<dyn Engine>, EngineError> + Send>;
 
@@ -195,8 +199,7 @@ impl Session {
             Inbound::UserPartial { text } => self.on_partial(&text),
             Inbound::UserInterrupt => self.on_interrupt(),
             Inbound::UserFinal { text } => self.on_request(&text),
-            // P2.1: live engines forward microphone audio.
-            Inbound::UserAudio { .. } => Vec::new(),
+            Inbound::UserAudio { pcm16, rate } => self.on_user_audio(&pcm16, rate),
             Inbound::UserFrame {
                 jpeg,
                 width,
@@ -240,15 +243,20 @@ impl Session {
         let was_running = self.model_running;
         self.brain = brain;
         self.drop_engine();
-        if !was_running || !self.active() {
+        if !self.active() {
             return Vec::new();
         }
-        // The brain changed under a running turn: its engine is gone, so end
-        // the turn instead of leaving the notch thinking forever.
-        self.queue.clear();
-        self.turn_finished = true;
-        let mut events = self.close_say();
-        events.extend(self.maybe_listen());
+        let mut events = Vec::new();
+        if was_running {
+            // The brain changed under a running turn: its engine is gone, so
+            // end the turn instead of leaving the notch thinking forever.
+            self.queue.clear();
+            self.turn_finished = true;
+            events.extend(self.close_say());
+            events.extend(self.maybe_listen());
+        }
+        // A live route opens its connection as soon as it is configured.
+        events.extend(self.ensure_live_engine());
         events
     }
 
@@ -256,7 +264,24 @@ impl Session {
         self.drop_engine();
         self.reset_turn();
         self.reset_session_context();
-        self.set(SessionState::Listening)
+        let mut events = self.set(SessionState::Listening);
+        events.extend(self.ensure_live_engine());
+        events
+    }
+
+    /// Live engines stream audio for the whole session, so their connection
+    /// opens at `session.start` instead of waiting for a finished turn.
+    fn ensure_live_engine(&mut self) -> Vec<Outbound> {
+        let Some(brain) = self.brain.clone() else {
+            return Vec::new();
+        };
+        if !crate::engine::is_live(brain.kind) || self.engine.is_some() {
+            return Vec::new();
+        }
+        match self.ensure_engine(&brain) {
+            Ok(()) => Vec::new(),
+            Err(err) => self.fail_turn(err),
+        }
     }
 
     fn on_stop(&mut self) -> Vec<Outbound> {
@@ -344,6 +369,37 @@ impl Session {
             return Vec::new();
         }
         self.last_frame = Some(now);
+        if let Some(engine) = self.engine.as_mut()
+            && engine.takes_video()
+        {
+            engine.frame(jpeg, width, height);
+        }
+        Vec::new()
+    }
+
+    /// Microphone audio for live engines. Text routes ignore it; a live route
+    /// checks the chunk and hands base64 PCM16 to its engine, which resamples
+    /// it to the provider's documented input rate.
+    fn on_user_audio(&mut self, pcm16: &str, rate: u32) -> Vec<Outbound> {
+        let Some(engine) = self.engine.as_ref() else {
+            return Vec::new();
+        };
+        if !engine.takes_audio() {
+            return Vec::new();
+        }
+        let bytes = base64_decoded_len(pcm16);
+        if bytes == 0
+            || !bytes.is_multiple_of(2)
+            || !(AUDIO_MIN_RATE..=AUDIO_MAX_RATE).contains(&rate)
+        {
+            return vec![error_event(
+                ErrorCode::BadMessage,
+                "audio chunk is invalid".to_owned(),
+            )];
+        }
+        if let Some(engine) = self.engine.as_mut() {
+            engine.audio(pcm16, rate);
+        }
         Vec::new()
     }
 
@@ -625,8 +681,18 @@ impl Session {
                         events.push(Outbound::Say { text, done: false });
                     }
                 }
+                EngineEvent::Audio { pcm16, rate } => {
+                    if rate > 0 && base64_decoded_len(&pcm16) > 0 {
+                        self.turn_finished = false;
+                        self.model_running = true;
+                        events.extend(self.set(SessionState::Speaking));
+                        events.push(Outbound::Audio { pcm16, rate });
+                    }
+                }
                 EngineEvent::ToolCall(call) => {
                     events.extend(self.close_say());
+                    self.turn_finished = false;
+                    self.model_running = true;
                     self.turn_calls += 1;
                     if self.turn_calls > MAX_CALLS_PER_TURN {
                         events.extend(self.fail_turn(EngineError::new(

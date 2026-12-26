@@ -564,6 +564,9 @@ impl Worker {
                 }
                 self.active = Some(active);
             }
+            EngineEvent::Audio { .. } => {
+                self.active = Some(active);
+            }
             EngineEvent::ToolCall(mut call) => {
                 if call.id.trim().is_empty() {
                     self.next_call_id += 1;
