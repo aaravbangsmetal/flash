@@ -158,7 +158,8 @@ is a local measurement, not a live-provider row.
 **Not measured yet.** P2.7's Done when asks for key-up → first action → done
 on every route; the fixture numbers above do not include provider or network
 time, and no live-provider call was made (no keys, signed-in Codex not used).
-**P2.7 stays unchecked** in [phases](phases.md).
+**P2.7 stays unchecked** in [phases](phases.md); the owner step is tracked in
+[#86](https://github.com/aaravbangsmetal/flash/issues/86).
 
 The owner fills this table by running the command once per route with their
 own environment (keys are read from the environment, never printed; model ids

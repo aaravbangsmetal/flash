@@ -17,7 +17,7 @@ You'll get a reply within 7 days. Fixes are released as soon as they're ready, a
 
 ## Supported versions
 
-Flash is pre-release. Only the latest release and `main` get fixes.
+Flash is pre-release. Only the latest [release](docs/release.md) and `main` get fixes. The [changelog](CHANGELOG.md) lists what each release contains.
 
 ## Trust model
 
@@ -144,19 +144,28 @@ These are recorded as follow-up issues rather than hidden:
   destructive button innocently, or a terminal where the user types a shell command without
   shell syntax, can't always be recognised without a hardcoded list; the gate errs toward
   asking where it can see a sensitive word, and the model prompt asks the user to confirm.
+  [#81](https://github.com/aaravbangsmetal/flash/issues/81)
 - The gate uses the latest `screen.read`. The screen can change between that read and the
   action (a time-of-check/time-of-use gap), and the core has no trusted frontmost-app signal.
   Closing this needs a protocol addition in its own PR.
+  [#78](https://github.com/aaravbangsmetal/flash/issues/78)
 - A named background `screen.read` now asks before frontmost actions but `docs/protocol.md`
   still describes only the latest read's app; the protocol wording should be updated in a
   protocol PR.
+  [#79](https://github.com/aaravbangsmetal/flash/issues/79)
 - Codex's read-only sandbox and network policy are enforced by Codex itself; this repo
   checks the arguments and maps errors but does not verify Codex's sandbox implementation.
+  [#80](https://github.com/aaravbangsmetal/flash/issues/80)
 - Keychain items use the login keychain's default accessibility; pinning an accessibility
   class belongs with `Shared/Keychain.swift` in a separate PR.
+  [#82](https://github.com/aaravbangsmetal/flash/issues/82)
 - Notarisation credentials are passed to `notarytool` as arguments on an ephemeral runner;
   switching to a temporary keychain profile is a follow-up for the release workflow.
+  [#83](https://github.com/aaravbangsmetal/flash/issues/83)
 - Conversation history is not implemented yet; when it is, it must stay on this Mac and be
   clearable from Settings › Privacy.
+  [#84](https://github.com/aaravbangsmetal/flash/issues/84)
 - Live behaviour (TCC prompts, real Accessibility trees, Sparkle installs, provider calls)
-  can't be exercised by the test suite and is covered by the [P1.7 runbook](tests/e2e/README.md).
+  can't be exercised by the test suite and is covered by the [P1.7 runbook](tests/e2e/README.md),
+  the [release checklist](docs/release.md#release-checklist-100), #86, #87 and the manual
+  accessibility pass in #85.
