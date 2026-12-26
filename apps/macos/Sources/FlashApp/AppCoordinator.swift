@@ -294,15 +294,18 @@ public final class AppCoordinator {
                     clearNotice()
                 }
                 permissionsReady = true
+                if state == .listening, !isMuted {
+                    startVoiceListening()
+                }
                 if !screenCaptureRequested {
                     screenCaptureRequested = true
                     if !permissions.current().screenRecording.isGranted {
-                        await permissions.request(.screenRecording)
+                        // Never hold up the microphone while macOS shows the
+                        // Screen Recording prompt or the capture times out.
+                        Task { @MainActor [permissions] in
+                            await permissions.request(.screenRecording)
+                        }
                     }
-                    guard !Task.isCancelled, generation == sessionGeneration else { return }
-                }
-                if state == .listening, !isMuted {
-                    startVoiceListening()
                 }
                 return
             case .request(let kind):
@@ -627,10 +630,20 @@ public final class AppCoordinator {
         FlashTools.cleanUpTemporaryFiles()
     }
 
-    private func cursorTarget(for name: String, args: JSONObject) -> ScreenTarget? {
+    private func cursorTarget(for name: String, args: JSONObject) -> (ScreenTarget, String?)? {
         guard name.hasPrefix("ui.") else { return nil }
-        if let target = TargetParser.parse(args["target"]) { return target }
-        if name == "ui.drag" { return TargetParser.parse(args["from"]) }
+        let label: String? = switch name {
+        case "ui.click": "Clicking…"
+        case "ui.press": "Pressing…"
+        case "ui.type": "Typing…"
+        case "ui.focus": "Focusing…"
+        case "ui.set_value": "Setting text…"
+        case "ui.scroll": "Scrolling…"
+        case "ui.drag": "Dragging…"
+        default: nil
+        }
+        if let target = TargetParser.parse(args["target"]) { return (target, label) }
+        if name == "ui.drag", let from = TargetParser.parse(args["from"]) { return (from, label) }
         return nil
     }
 
@@ -730,9 +743,9 @@ public final class AppCoordinator {
                 guard let self else { return }
                 // Move Flash's cursor to the target before a UI action so the
                 // user can see what is about to happen.
-                if let target = self.cursorTarget(for: name, args: args) {
-                    self.overlay.point(at: target, label: nil)
-                    try? await Task.sleep(for: .milliseconds(240))
+                if let (target, label) = self.cursorTarget(for: name, args: args) {
+                    self.overlay.point(at: target, label: label)
+                    try? await Task.sleep(for: .milliseconds(200))
                     guard self.state != .idle else { return }
                 }
                 let started = ContinuousClock.now

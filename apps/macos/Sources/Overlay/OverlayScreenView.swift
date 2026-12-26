@@ -335,12 +335,12 @@ struct CursorLabelView: View {
 
     var body: some View {
         Text(text)
-            .font(.callout)
+            .font(.footnote)
             .fontWeight(.medium)
             .foregroundStyle(Color.white)
             .lineLimit(1)
             .accessibilityLabel(OverlayAccessibility.cursorLabel(text))
-            .padding(.horizontal, Tokens.Spacing.m)
+            .padding(.horizontal, Tokens.Spacing.s)
             .padding(.vertical, Tokens.Spacing.xs)
             .background {
                 Capsule(style: .continuous)
