@@ -11,10 +11,16 @@ let coreLibraryDirectory = ProcessInfo.processInfo.environment["FLASH_CORE_LIB_D
 
 let package = Package(
     name: "Flash",
+    // Releases are arm64-only (D20). SwiftPM takes the host slice; scripts/package
+    // picks arm64 explicitly with `swift build --arch arm64` and checks lipo.
     platforms: [.macOS("26.0")],
     products: [
         .executable(name: "FlashApp", targets: ["FlashApp"]),
         .executable(name: "flash-app-test", targets: ["FlashAppTest"]),
+    ],
+    dependencies: [
+        // Updates only: Sparkle signs, serves and installs appcasts (D19).
+        .package(url: "https://github.com/sparkle-project/Sparkle", from: "2.11.1"),
     ],
     targets: [
         .target(
@@ -34,19 +40,23 @@ let package = Package(
         .target(name: "Session", dependencies: ["Shared"]),
         .target(name: "Voice", dependencies: ["Shared"]),
         .target(name: "Tools", dependencies: ["Shared"]),
-        .target(name: "Settings", dependencies: ["Shared", "Design"]),
+        .target(
+            name: "Updates",
+            dependencies: ["Shared", .product(name: "Sparkle", package: "Sparkle")]
+        ),
+        .target(name: "Settings", dependencies: ["Shared", "Design", "Updates"]),
         .target(name: "Onboarding", dependencies: ["Shared", "Design"]),
         .executableTarget(
             name: "FlashApp",
             dependencies: [
-                "Shared", "Design", "CoreBridge",
+                "Shared", "Design", "CoreBridge", "Updates",
                 "Notch", "Overlay", "Session", "Voice", "Tools", "Settings", "Onboarding",
             ]
         ),
         .executableTarget(
             name: "FlashAppTest",
             dependencies: [
-                "Shared", "Design", "CoreBridge",
+                "Shared", "Design", "CoreBridge", "Updates",
                 "Notch", "Overlay", "Session", "Voice", "Tools", "Settings", "Onboarding",
             ]
         ),
