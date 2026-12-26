@@ -304,7 +304,10 @@ public final class AppCoordinator {
                         // Screen Recording prompt or the capture times out.
                         Task { @MainActor [permissions] in
                             await permissions.request(.screenRecording)
+                            ScreenStreamKeeper.shared.start()
                         }
+                    } else {
+                        ScreenStreamKeeper.shared.start()
                     }
                 }
                 return

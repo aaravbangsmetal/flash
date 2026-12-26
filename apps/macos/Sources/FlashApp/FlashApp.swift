@@ -3,6 +3,7 @@ import CoreBridge
 import Onboarding
 import Settings
 import Shared
+import Tools
 import SwiftUI
 import Updates
 
@@ -13,6 +14,7 @@ struct FlashApp: App {
 
     init() {
         Updater.shared.start()
+        ScreenStreamKeeper.shared.start()
     }
 
     var body: some Scene {
