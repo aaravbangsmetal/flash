@@ -103,6 +103,20 @@ public enum SpeechToText: String, CaseIterable, Codable, Sendable {
     case local
 }
 
+/// Where Flash's spoken answers come from: the Mac's system voices, or a
+/// cloud voice provider through the core.
+public enum VoiceSource: String, CaseIterable, Codable, Sendable {
+    case system
+    case provider
+}
+
+/// Keychain accounts for the two cloud speech directions (docs/protocol.md ›
+/// Speech). One key per direction, never stored on disk outside the Keychain.
+public enum SpeechSecrets {
+    public static let transcribe = "speech.transcribe"
+    public static let synthesize = "speech.synthesize"
+}
+
 public enum StartKey: String, CaseIterable, Codable, Sendable {
     case controlOption
 }
@@ -137,6 +151,20 @@ public enum SettingsKeys {
     public static let voiceIdentifier = SettingKey<String>("\(prefix)voiceIdentifier", default: "")
     public static let speakAnswers = SettingKey<Bool>("\(prefix)speakAnswers", default: true)
     public static let interrupting = SettingKey<Bool>("\(prefix)interrupting", default: true)
+    /// Cloud speech-to-text provider (P2.8). Its key is in the Keychain under
+    /// `SpeechSecrets.transcribe`; model and base URL are free text from the
+    /// user's provider, never a built-in list.
+    public static let speechCloudBaseURL = SettingKey<String>("\(prefix)speechCloudBaseURL", default: "")
+    public static let speechCloudModel = SettingKey<String>("\(prefix)speechCloudModel", default: "")
+    /// Cloud voice provider (P2.8). Its key is in the Keychain under
+    /// `SpeechSecrets.synthesize`.
+    public static let voiceSource = SettingKey<VoiceSource>("\(prefix)voiceSource", default: .system)
+    public static let providerVoiceBaseURL = SettingKey<String>("\(prefix)providerVoiceBaseURL", default: "")
+    public static let providerVoiceModel = SettingKey<String>("\(prefix)providerVoiceModel", default: "")
+    public static let providerVoice = SettingKey<String>("\(prefix)providerVoice", default: "")
+    /// Gemini Live's optional low-rate screen frame feed (docs/protocol.md ›
+    /// Screen frames for live engines).
+    public static let liveScreenFrames = SettingKey<Bool>("\(prefix)liveScreenFrames", default: false)
 
     // Look
     public static let answerWith = SettingKey<AnswerWith>(
