@@ -11,6 +11,7 @@ struct SettingsOpener: View {
 
     var body: some View {
         Color.clear
+            .accessibilityHidden(true)
             .onChange(of: coordinator.settingsRequest) { _, request in
                 guard request != nil else { return }
                 openSettings()

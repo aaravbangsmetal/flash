@@ -21,6 +21,7 @@ A session is one conversation. Flash only listens or acts during one.
 - macOS shows its orange microphone dot whenever the mic is on. Flash never tries to hide it.
 - With a live engine (`openai_realtime` or `gemini_live`), your microphone audio streams to Flash's core for the whole session instead of being transcribed on this Mac, and Flash's spoken audio comes back through the same voice engine used for spoken answers. Muting still stops the microphone. If Settings › Voice turns on screen frames, Gemini Live also receives a low-rate, downscaled frame of the main display while the session is open.
 - With cloud speech in Settings › Voice, the microphone records each turn on this Mac and sends it once to your speech provider through Flash's core. A failed request shows a one-line error naming the provider's error code, never your words or key.
+- The menu bar item also starts a session, mutes or unmutes the mic, and stops a session, so those controls work without the ⌃⌥ shortcut.
 
 ## States
 
@@ -81,6 +82,12 @@ Settings › Control lets you add apps Flash must never touch. It can't remove t
 - **The brain fails or times out:** the step is marked failed, Flash says why in one line, and the session keeps going.
 - **The target can't be found:** Flash says what it looked for, and doesn't click a guess.
 - **macOS blocks an action** (security prompts, Secure Input): Flash asks you to do that step yourself, and carries on once you have.
+
+## Accessibility
+
+- **VoiceOver** reads every notch state, step, answer and question, the cursor label, marks and on-screen text, and every onboarding and Settings control. Decorative symbols are hidden. State changes, steps, confirmations, notices and answers that aren't spoken aloud are announced.
+- **Keyboard and voice alone:** the menu bar item starts, mutes and stops a session, onboarding continues with Return and skips with Esc, and Confirm is Allow (⌘↩) or Deny (Esc).
+- **Display settings:** Reduce Motion swaps springs and flights for fades, Increase Contrast strengthens text and outlines, Reduce Transparency uses opaque surfaces, and text uses system text styles. No status is shown by colour alone.
 
 ## First launch
 

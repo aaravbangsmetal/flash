@@ -34,10 +34,18 @@ public struct LookSettingsPage: View {
                     Text("Large").tag(CursorSize.large)
                 }
                 Picker("On-screen text", selection: $model.textSize) {
-                    Text("S").tag(TextSize.small)
-                    Text("M").tag(TextSize.medium)
-                    Text("L").tag(TextSize.large)
-                    Text("XL").tag(TextSize.extraLarge)
+                    Text("S")
+                        .tag(TextSize.small)
+                        .accessibilityLabel(SettingsAccessibility.onScreenTextOption(.small))
+                    Text("M")
+                        .tag(TextSize.medium)
+                        .accessibilityLabel(SettingsAccessibility.onScreenTextOption(.medium))
+                    Text("L")
+                        .tag(TextSize.large)
+                        .accessibilityLabel(SettingsAccessibility.onScreenTextOption(.large))
+                    Text("XL")
+                        .tag(TextSize.extraLarge)
+                        .accessibilityLabel(SettingsAccessibility.onScreenTextOption(.extraLarge))
                 }
             } header: {
                 Text("Cursor and text")

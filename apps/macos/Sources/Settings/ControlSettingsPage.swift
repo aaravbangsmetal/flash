@@ -37,7 +37,12 @@ public struct ControlSettingsPage: View {
                         HStack(spacing: Tokens.Spacing.s) {
                             Text(BlockedApps.displayName(for: app))
                             Spacer(minLength: Tokens.Spacing.s)
-                            Button("Remove \(BlockedApps.displayName(for: app))", systemImage: "minus.circle") {
+                            Button(
+                                SettingsAccessibility.removeBlockedAppLabel(
+                                    BlockedApps.displayName(for: app)
+                                ),
+                                systemImage: "minus.circle"
+                            ) {
                                 model.removeBlockedApp(app)
                             }
                             .labelStyle(.iconOnly)
@@ -48,6 +53,7 @@ public struct ControlSettingsPage: View {
                 Button("Add App…", systemImage: "plus") {
                     chooseApps()
                 }
+                .accessibilityHint(SettingsAccessibility.addBlockedAppHint)
             } header: {
                 Text("Apps Flash must never touch")
             } footer: {

@@ -55,6 +55,7 @@ public final class AppCoordinator {
     public private(set) var steps: [NotchStep] = []
     public private(set) var answer = ""
     public private(set) var isMuted = false
+    public private(set) var isSessionOpen = false
     public private(set) var lastErrorCode: ErrorCode?
     public private(set) var settingsRequest: SettingsRequest?
 
@@ -68,6 +69,10 @@ public final class AppCoordinator {
     @ObservationIgnored private let brain: any BrainSettingsProviding
     @ObservationIgnored private let permissions: any PermissionService
     @ObservationIgnored private let reduceMotion: @MainActor () -> Bool
+    /// VoiceOver announcements for state changes, steps, answers, notices,
+    /// confirmations and mute. Injected so a host can substitute the poster.
+    @ObservationIgnored private let announce: @MainActor (String) -> Void
+    @ObservationIgnored private var announcements = NotchAnnouncementTracker()
     @ObservationIgnored private var revealTask: Task<Void, Never>?
     @ObservationIgnored private var permissionTask: Task<Void, Never>?
     /// Bumped on every start and stop, so a permission check from an earlier
@@ -76,9 +81,6 @@ public final class AppCoordinator {
     /// Microphone, Speech Recognition and Accessibility were all granted for
     /// this session; until then the mic stays off.
     @ObservationIgnored private var permissionsReady = false
-    /// True from `startSession` until the session stops or the core goes idle,
-    /// so typed text only reaches the core during an active session.
-    @ObservationIgnored private var isSessionOpen = false
     /// A one-line message the notch shows instead of silence, such as a
     /// missing permission. It holds the card until the core moves on.
     @ObservationIgnored private var notice: String?
@@ -139,7 +141,8 @@ public final class AppCoordinator {
         userActivity: (any UserActivityMonitoring)? = nil,
         controlMode: @escaping @MainActor () -> ControlMode = {
             SettingsKeys.controlMode.read()
-        }
+        },
+        announce: @escaping @MainActor (String) -> Void = { VoiceOverAnnouncer.post($0) }
     ) {
         self.notch = notch
         self.overlay = overlay
@@ -154,6 +157,7 @@ public final class AppCoordinator {
         self.userActivity = userActivity
             ?? UserActivityMonitor(syntheticMarker: InputEventFactory.syntheticMarker)
         self.controlMode = controlMode
+        self.announce = announce
         self.coreVersion = CoreClient.version
         FlashLog.app.info(
             "launch core=\(CoreClient.version, privacy: .public) protocol=\(CoreProtocol.version, privacy: .public)"
@@ -189,6 +193,7 @@ public final class AppCoordinator {
         revealTask?.cancel()
         revealTask = nil
         clearTurn()
+        announcements.resetSteps()
         notch.request = ""
         notch.route = routeTitle
         notch.voiceLevel = nil
@@ -306,6 +311,9 @@ public final class AppCoordinator {
 
     /// Shows a one-line message in the notch's answer card.
     private func showNotice(_ text: String) {
+        if notice != text, let line = NotchAccessibility.noticeAnnouncement(text) {
+            announce(line)
+        }
         notice = text
         notch.steps = []
         notch.answer = text
@@ -456,7 +464,9 @@ public final class AppCoordinator {
         overlay.point(at: .point(pointer), label: nil)
     }
 
-    private func toggleMute() {
+    /// Mutes or unmutes the mic. Also reachable from the menu bar item, so
+    /// mute works by keyboard and voice alone.
+    public func toggleMute() {
         // Mute is app-side: the protocol has no mute message, so the core keeps
         // the session going and Voice stops feeding it.
         isMuted.toggle()
@@ -466,6 +476,9 @@ public final class AppCoordinator {
             notch.voiceLevel = nil
         } else if state != .idle, permissionsReady {
             startVoiceListening()
+        }
+        if isSessionOpen {
+            announce(NotchAccessibility.muteAnnouncement(muted: isMuted))
         }
     }
 
@@ -599,6 +612,9 @@ public final class AppCoordinator {
             if previous != newState {
                 logState(from: previous, to: newState)
             }
+            if let line = announcements.stateChanged(to: newState) {
+                announce(line)
+            }
             // A notice holds the card while the core waits for the user; any
             // other state means the session has moved on.
             if notice != nil, newState != .listening {
@@ -652,6 +668,9 @@ public final class AppCoordinator {
                 steps.append(NotchStep(id: id, label: label, status: status))
             }
             notch.steps = steps
+            if let line = announcements.stepChanged(id: id, label: label, status: status) {
+                announce(line)
+            }
         case .toolCall(let id, let name, let args):
             // An allowed takeover tool starts (or confirms) a takeover run
             // even when Settings › Control is Background and the gate asked.
@@ -693,8 +712,20 @@ public final class AppCoordinator {
                     voice.speak(text)
                 }
             }
-            if done, !isLiveEngine {
-                voice.finishSpeaking()
+            if done {
+                if !isLiveEngine {
+                    voice.finishSpeaking()
+                    // When Flash doesn't speak the answer aloud, VoiceOver
+                    // reads it, so a screen-only or silent answer is never
+                    // lost. Spoken answers aren't announced twice.
+                    if let line = NotchAccessibility.answerAnnouncement(
+                        answer,
+                        speakAnswers: SettingsKeys.speakAnswers.read(),
+                        answerWith: SettingsKeys.answerWith.read()
+                    ) {
+                        announce(line)
+                    }
+                }
             }
         case .audio(let pcm16, let rate):
             // Live engine speech plays through the same echo-cancelled voice
@@ -708,6 +739,7 @@ public final class AppCoordinator {
         case .speechAudio(let id, let ok, let pcm16, let rate, let error):
             speechRouter?.resolveAudio(id: id, ok: ok, pcm16: pcm16, rate: rate, error: error)
         case .confirm(let id, let text, let target):
+            announce(NotchAccessibility.confirmAnnouncement(text))
             Task { [weak self] in
                 guard let self else { return }
                 let allow = await self.notch.confirm(id: id, text: text, target: target)

@@ -9,40 +9,50 @@ struct ConfirmContent: View {
     let secondary: Color
     let onConfirm: (Bool) -> Void
 
+    @Environment(\.colorSchemeContrast) private var contrast
+    /// Moves VoiceOver to the question when the card appears, so the user
+    /// hears what is being asked before the two answers.
+    @AccessibilityFocusState private var questionFocused: Bool
+
     var body: some View {
         VStack(alignment: .leading, spacing: Tokens.Spacing.m) {
             HStack(alignment: .firstTextBaseline, spacing: Tokens.Spacing.s) {
                 Image(systemName: "exclamationmark.shield.fill")
                     .font(.headline)
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(contrast == .increased ? Color.primary : Color.orange)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
                     Text(confirm.text)
                         .font(.headline)
                         .foregroundStyle(.primary)
                         .fixedSize(horizontal: false, vertical: true)
-                    Text("Flash asks before this kind of step.")
+                    Text(NotchAccessibility.confirmCaption)
                         .font(.caption)
                         .foregroundStyle(secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+                .accessibilityElement(children: .combine)
+                .accessibilityFocused($questionFocused)
             }
             HStack(spacing: Tokens.Spacing.s) {
                 Spacer(minLength: 0)
                 Button("Deny") { onConfirm(false) }
-                    .keyboardShortcut(.escape, modifiers: [])
+                    .keyboardShortcut(NotchAccessibility.confirmDenyShortcut)
                     .buttonStyle(.bordered)
                     .help("Deny (Esc)")
+                    .accessibilityHint(NotchAccessibility.denyHint)
                 Button("Allow") { onConfirm(true) }
-                    .keyboardShortcut(.return, modifiers: .command)
+                    .keyboardShortcut(NotchAccessibility.confirmAllowShortcut)
                     .buttonStyle(.borderedProminent)
                     .help("Allow (⌘↩)")
+                    .accessibilityHint(NotchAccessibility.allowHint)
             }
             .controlSize(.regular)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Flash is asking")
+        .accessibilityLabel(NotchAccessibility.confirmBandLabel)
+        .onAppear { questionFocused = true }
     }
 }
 
