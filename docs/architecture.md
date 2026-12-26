@@ -16,8 +16,8 @@ Flash is two parts in one process:
                │            C ABI: include/flash_core.h        ▼
 ┌──────────────┴──────────────────────── flash-core (Rust) ────────────────────────────┐
 │  Session loop · turn handling · instant matcher · tool catalog · safety gate         │
-│  Engines: OpenAI-compatible · Anthropic · Gemini · Codex · OpenAI Realtime ·         │
-│           Gemini Live                                                                │
+│  Engines: OpenAI-compatible · Anthropic · Gemini · Vertex · Bedrock · Azure OpenAI · │
+│           Codex · OpenAI Realtime · Gemini Live · cloud speech                       │
 │  Prompt builder (cache-friendly) · screen-state compactor · streaming step parser    │
 └──────────────────────────────────────────────────────────────────────────────────────┘
    Later: apps/windows (UI Automation, SendInput)   apps/linux (AT-SPI, libei, PipeWire)
@@ -41,7 +41,7 @@ Flash is two parts in one process:
 | `include/flash_core.h` | The C ABI. A shared contract. | C |
 | `apps/macos/` | Swift package for the Mac app, bundled into `Flash.app` by `scripts/bundle` | Swift |
 | `apps/windows/`, `apps/linux/` | Later | — |
-| `scripts/` | `check`, `dev`, `bundle`, `package`, `sync-labels` | sh |
+| `scripts/` | `check`, `dev`, `bundle`, `package`, `release-notes`, `speed`, `sync-labels` | sh |
 | `docs/` | This documentation | Markdown |
 
 Phase 0 creates `core/`, `include/` and `apps/macos/`. See [phases](phases.md).
@@ -59,6 +59,8 @@ Phase 0 creates `core/`, `include/` and `apps/macos/`. See [phases](phases.md).
 | `Tools/` | Accessibility reading and actions, synthetic input, screen capture, opening apps and URLs |
 | `Settings/` | The Settings window |
 | `Onboarding/` | The first-launch window |
+| `Updates/` | Sparkle behind `UpdateChecking`, the launch updater and the pure channel, selection and signature logic |
+| `Shared/` | Interfaces between modules, settings keys and the Keychain wrapper |
 | `Design/` | Design tokens. See [design](design.md). |
 
 ## How a request flows
@@ -93,7 +95,7 @@ you: "open Notes and write a haiku"
 
 In order of preference:
 1. Accessibility actions (`ui.press`, `ui.set_value`, `ui.focus`): exact, fast, and they don't move your mouse.
-2. System services (`app.open`, `url.open`, Shortcuts, AppleScript only for apps that support it).
+2. System services (`app.open` through Launch Services, `url.open` for `http`/`https` links). Flash sends no Apple Events.
 3. Synthetic input (`ui.click`, `ui.type`, `ui.keys`, `ui.drag`), using global coordinates.
 
 ## Voice
@@ -111,5 +113,5 @@ See [brains › speed](brains.md#speed). The architecture exists to make those r
 - one process, so no IPC;
 - messages are small JSON;
 - the screen is sent as text;
-- the engine connection is opened when a session starts;
+- live engine connections and Codex are opened early; text routes currently open on the first `user.partial` or `user.final`, and the idle warm-up gap is tracked in #72;
 - the core parses tool calls while the model is still writing them.

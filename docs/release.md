@@ -2,9 +2,9 @@
 
 ## Versions
 
-- **Scheme:** [Semantic Versioning](https://semver.org). `0.x` releases are previews and are marked as pre-releases on GitHub.
+- **Scheme:** [Semantic Versioning](https://semver.org). `0.x` releases are previews and are marked as pre-releases on GitHub. `1.0.0` is the first stable release: it is not a pre-release and carries no Sparkle channel.
 - **Tags:** `vX.Y.Z` on `main`. The tag is the version; there's no separate version file to edit.
-- **Build number:** the workflow's run number, written into `CFBundleVersion`.
+- **Build number:** the workflow's run number, written into `CFBundleVersion`. A local candidate uses the build argument, for example `scripts/package 1.0.0 1`.
 
 ## Architectures
 
@@ -16,13 +16,14 @@ Sparkle's own `Sparkle.framework` is still universal; only Flash's executable an
 
 ## How a release is made
 
-1. Make sure `main` is green.
-2. Create and push a tag:
+1. Make sure `main` is green (`scripts/check` passes locally and CI is green).
+2. Set the [signing secrets](#signing-secrets) and [Sparkle keys](#sparkle-keys) when this is a real, signed release. Without them the workflow still builds an ad-hoc candidate and says so.
+3. Create and push a tag:
    ```sh
-   git tag -a v0.1.0 -m "Flash 0.1.0"
-   git push origin v0.1.0
+   git tag -a v1.0.0 -m "Flash 1.0.0"
+   git push origin v1.0.0
    ```
-3. `.github/workflows/release.yml` then:
+4. `.github/workflows/release.yml` then:
    - runs `scripts/check`;
    - **if the signing secrets are set,** imports the Developer ID certificate into a temporary keychain;
    - writes `notes.md` with `scripts/release-notes` (plus a note when the build won't be signed);
@@ -31,13 +32,96 @@ Sparkle's own `Sparkle.framework` is still universal; only Flash's executable an
      - **if the Developer ID and notary secrets are set,** signs with the hardened runtime, notarises with `notarytool --wait`, staples the ticket and validates it; otherwise ad-hoc signs and prints that it did;
      - zips the app with `ditto`, writes `Flash-<version>.zip.sha256`;
      - generates `dist/appcast.xml` from the version, build number, release notes and download URL, signed with the Sparkle EdDSA key when `SPARKLE_ED_PRIVATE_KEY` is set;
-   - creates a **draft** GitHub release with `Flash-<version>.zip`, its `.sha256` and `appcast.xml` attached. `0.x` and `-` tags get `--prerelease`.
-4. A maintainer reads the draft, edits the notes, and publishes it.
-5. Publishing fires the workflow's `feed` job, which downloads `appcast.xml` from that release and commits it to the `appcast` branch. That branch is the stable feed URL baked into signed builds:
+   - creates a **draft** GitHub release with `Flash-<version>.zip`, its `.sha256` and `appcast.xml` attached. `0.x` and `-` tags get `--prerelease`; `1.0.0` does not.
+5. A maintainer reads the draft, replaces the generated notes with the release's section in [CHANGELOG](../CHANGELOG.md), and publishes it.
+6. Publishing fires the workflow's `feed` job, which downloads `appcast.xml` from that release and commits it to the `appcast` branch. That branch is the stable feed URL baked into signed builds:
    `https://raw.githubusercontent.com/<owner>/<repo>/appcast/appcast.xml`.
    Drafts never reach the feed, so nobody is offered an unpublished build. The feed keeps one item; Sparkle downloads the full zip.
 
-If GitHub's macOS runners aren't available, `scripts/package 0.1.0 1` produces the same files in `dist/` locally (ad-hoc unless the environment in [Signing secrets](#signing-secrets) is set). Upload them with `gh release create --draft`.
+If GitHub's macOS runners aren't available, `scripts/package 1.0.0 1` produces the same files in `dist/` locally (ad-hoc unless the environment in [Signing secrets](#signing-secrets) is set). Upload them with `gh release create --draft`.
+
+## Release checklist (1.0.0)
+
+The exact owner path to the first public release. Nothing here is done on the owner's behalf by the 1.0 readiness PR: the tag, the secrets and the publish are yours. Tracked in #87.
+
+### 1. Before the tag
+
+- [ ] `git fetch origin && git switch main && git pull --ff-only`, then `scripts/check` prints `check: ok` on the latest `main`; CI is green.
+- [ ] Generate or load the Sparkle EdDSA key pair ([Sparkle keys](#sparkle-keys)).
+- [ ] Add every value in [Signing secrets](#signing-secrets); check with `gh secret list` and `gh variable list`.
+- [ ] Build and inspect the local candidate. It is the same script the workflow runs. Without `FLASH_SIGN_IDENTITY` it is ad-hoc:
+  ```sh
+  scripts/package 1.0.0 1
+  (cd dist && shasum -a 256 -c Flash-1.0.0.zip.sha256)
+  xmllint --noout dist/appcast.xml
+  lipo -archs dist/Flash.app/Contents/MacOS/Flash
+  defaults read "$PWD/dist/Flash.app/Contents/Info.plist" CFBundleShortVersionString
+  ```
+  It prints `package: signed: no (ad-hoc)` and `package: notarised: no` without the secrets. With `FLASH_SIGN_IDENTITY` and the notary values exported it prints the identity and `notarised: yes`.
+- [ ] Do the live checks that need credentials or a real Mac: the [P1.7 runbook](../tests/e2e/README.md), the P2.7 live rows (#86), the P4.2 manual pass (#85), and one session on each route you can test.
+
+### 2. Tag and draft
+
+```sh
+git tag -a v1.0.0 -m "Flash 1.0.0"
+git push origin v1.0.0
+gh run list --workflow release.yml --limit 1
+gh run watch <run-id>
+```
+
+When the run is green it has created a **draft** release. Inspect it:
+
+```sh
+gh release view v1.0.0 --json isDraft,assets,url
+gh release download v1.0.0 --pattern 'Flash-1.0.0.zip*' --dir dist
+(cd dist && shasum -a 256 -c Flash-1.0.0.zip.sha256)
+```
+
+- [ ] The draft has exactly `Flash-1.0.0.zip`, `Flash-1.0.0.zip.sha256` and `appcast.xml`, and is not marked as a pre-release.
+- [ ] The zip's SHA-256 matches `Flash-1.0.0.zip.sha256`. The same file is also the release asset, so a user can run `shasum -a 256 -c` next to their download.
+- [ ] On the signed build, all three pass and the updater keys are present:
+  ```sh
+  codesign --verify --deep --strict dist/Flash.app
+  spctl -a -vvv -t install dist/Flash.app
+  xcrun stapler validate dist/Flash.app
+  defaults read "$PWD/dist/Flash.app/Contents/Info.plist" SUFeedURL
+  defaults read "$PWD/dist/Flash.app/Contents/Info.plist" SUPublicEDKey
+  ```
+- [ ] The draft's notes are replaced (or led) with the `v1.0.0` section from [CHANGELOG](../CHANGELOG.md).
+
+### 3. Publish and verify the feed
+
+- [ ] Publish the draft: `gh release edit v1.0.0 --draft=false` (or **Publish** on the release page).
+- [ ] The `release: published` event runs the `feed` job. Confirm it is green: `gh run list --workflow release.yml --limit 1`.
+- [ ] The feed carries the release:
+  ```sh
+  curl -fsSL https://raw.githubusercontent.com/aaravbangsmetal/flash/appcast/appcast.xml
+  ```
+  It has `sparkle:shortVersionString` `1.0.0`, no `<sparkle:channel>` (stable), `sparkle:version` equal to the workflow run number, `sparkle:hardwareRequirements` `arm64`, and an `enclosure` with `sparkle:edSignature` and `length` for a signed build.
+- [ ] A previous Developer ID-signed build with the same `SUFeedURL` and `SUPublicEDKey` offers the update and installs it.
+- [ ] Record the date and the published release URL in the PR, tick P2.9 and P4.3 in [phases](phases.md), and close #87.
+
+If the tag was wrong, delete the draft and the tag (`gh release delete v1.0.0`, `git push origin :v1.0.0`), fix `main`, and tag again. Never move a published tag or replace a published zip: the appcast's signature covers that exact file.
+
+## Checksums
+
+`scripts/package` writes `dist/Flash-<version>.zip.sha256` with `shasum -a 256`; the file holds the digest and the bare filename. The workflow attaches both to the draft, so users can check the download:
+
+```sh
+shasum -a 256 -c Flash-1.0.0.zip.sha256
+```
+
+Run it from the folder that holds the zip and the `.sha256` file. The file is not signed: it catches corruption, not tampering. Trust in the download comes from the Developer ID signature, notarisation and Sparkle's EdDSA signature.
+
+## Unsigned fallback
+
+Without the signing secrets, or for a local candidate, `scripts/package` ad-hoc signs the app. The workflow still makes a draft, adds a note that the build is not signed or notarised, and attaches an appcast without `sparkle:edSignature`. That build:
+
+- does not start Sparkle (`SUFeedURL` and `SUPublicEDKey` are absent) and its **Check for Updates…** button is disabled, so users update by downloading the next zip;
+- needs **right-click › Open** on first launch, or **System Settings › Privacy & Security › Open Anyway**, because Gatekeeper does not recognise an ad-hoc signature;
+- loses its Accessibility and Screen Recording grants on every new build, because an ad-hoc grant is tied to that build's code hash (see [Designated requirements](#designated-requirements)).
+
+Only publish an unsigned build when signing is impossible, and say so in the notes. A signed, notarised build is the normal 1.0 path.
 
 ## Auto-update
 
@@ -149,3 +233,7 @@ Grouped by commit type:
 - **Other**
 
 Breaking changes are listed first. Contributors are credited by GitHub handle. The same notes are embedded in the appcast item, so Sparkle shows them in its update alert.
+
+For a tagged release the workflow builds the notes with `scripts/release-notes <previous> <tag>`; for the first release, `previous` is empty and the range is everything up to the tag. The script only groups the types above, so it drops any other prefix (for example `security:`); check the draft covers every change (#88 tracks the fix).
+
+[CHANGELOG](../CHANGELOG.md) holds the hand-written notes for `v1.0.0`: features, fixes, speed, breaking changes and known limits. The workflow does not read it; paste the `v1.0.0` section over the generated notes in the draft before publishing.

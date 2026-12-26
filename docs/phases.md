@@ -95,15 +95,24 @@ After this phase, Flash works end to end on a Mac: you tap ⌃⌥, ask, and it d
 
 ## Phase 2: real time and every route
 
+Audited against the merged code and [evidence](evidence.md) on 2026-12-26 (G11, #53). A box is ticked only when its Done when is met in `main` and covered by checks. A box that still needs live credentials, signing secrets or a manual live run stays unticked, with the owner step under it.
+
 - [x] **P2.1 OpenAI Realtime engine.** Audio in and out (`user.audio`, `audio`), tools mid-speech, the same gate and cursor.
 - [x] **P2.2 Gemini Live engine**, including an optional low-rate screen frame feed.
 - [x] **P2.3 Codex route.** Start and keep the user's installed `codex` warm, and map its events to steps and tool calls.
 - [x] **P2.4 Gemini API and cloud adapters** (Bedrock, Vertex, Azure OpenAI).
+  - P2.1 to P2.4 are merged (#61, #67) and covered by recorded-fixture and fake-process tests. Live sessions with real keys are tracked in #65, #66 and #68.
 - [x] **P2.5 Vision fallback and takeover mode.** `screen.shot` targeting, `ui.drag`, and stopping on any user input.
 - [x] **P2.6 Restyle by voice.** Instant "bigger", "make it red", "move that" and "pin that" for marks and cards.
+  - P2.5 and P2.6 are merged (#64, #69) and covered by fixtures; the live pointer and screenshot pass is #70.
 - [ ] **P2.7 Speed run.** Time every route from key-up to first action to done, and record the results in `docs/evidence.md`.
-- [ ] **P2.8 More voices.** A cloud or local speech-to-text option and a voice provider option.
-- [x] **P2.9 Auto-update** (requires a decision on the dependency) and signed, notarised releases.
+  - Fixture, local and loopback timings are recorded (#74, [evidence](evidence.md#p27-speed-run)); the live-provider table is empty because it needs real keys and a signed-in `codex`.
+  - **Owner step:** run `scripts/speed live <route>` once per route and fill the table (#86). Unticked until then.
+- [x] **P2.8 More voices.** A cloud or local speech-to-text option and a voice provider option.
+  - Merged in #60 (Settings › Voice, cloud turn recording, provider voice playback) and #67 (core `speech.transcribe`/`speech.synthesize`, [D31](decisions.md)); Apple's on-device speech stays the default. Live provider calls are part of #68; the permission and turn-text follow-ups are #62 and #63.
+- [ ] **P2.9 Auto-update** (requires a decision on the dependency) and signed, notarised releases.
+  - Sparkle, the "Check for Updates…" control, the signed/notarised `scripts/package` path, the appcast and the feed branch are merged (#71, [D19](decisions.md)) and covered by pure checks. No signed, notarised release or live update exists yet.
+  - **Owner step:** set the signing and Sparkle secrets, tag `v1.0.0`, publish the draft and confirm a live update (#87). Unticked until then.
 
 ## Phase 3: Windows and Linux
 
@@ -118,8 +127,12 @@ After this phase, Flash works end to end on a Mac: you tap ⌃⌥, ask, and it d
 ## Phase 4: 1.0
 
 - [x] **P4.1 Security review** of the gate, the tools and key handling.
-- [x] **P4.2 Accessibility review:**
+  - Merged (#77). The review, its fixes and its residual risks are in [SECURITY](../SECURITY.md#security-review-p41); each fix has a test, and the remaining risks are linked to follow-up issues.
+- [ ] **P4.2 Accessibility review:**
   - VoiceOver throughout;
   - every flow usable by keyboard and voice alone.
-  - Automated checks cover labels, values, hints, shortcuts and announcements; live VoiceOver and keyboard-only passes are manual and not run in CI.
+  - Automated checks cover labels, values, hints, shortcuts and announcements (#76). The live VoiceOver, keyboard-only and Voice Control passes are manual and have not been run.
+  - **Owner step:** do the passes in #85 and record the result; unticked until then.
 - [ ] **P4.3 1.0 release** following [release](release.md).
+  - The code, scripts, docs and release notes are ready ([release › Release checklist](release.md#release-checklist-100), [CHANGELOG](../CHANGELOG.md)).
+  - **Owner step:** set the signing secrets, run the live checks, tag `v1.0.0` and publish the signed, notarised release (#87). Unticked until a signed public release exists.
