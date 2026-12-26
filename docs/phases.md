@@ -117,7 +117,7 @@ After this phase, Flash works end to end on a Mac: you tap ⌃⌥, ask, and it d
 
 ## Phase 4: 1.0
 
-- [ ] **P4.1 Security review** of the gate, the tools and key handling.
+- [x] **P4.1 Security review** of the gate, the tools and key handling.
 - [ ] **P4.2 Accessibility review:**
   - VoiceOver throughout;
   - every flow usable by keyboard and voice alone.
