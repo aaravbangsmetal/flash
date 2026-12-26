@@ -22,6 +22,9 @@ public enum VoiceStatus: Equatable, Sendable {
     /// The mic is on and its audio reaches the transcriber.
     case listening
     case failed(VoiceFailure)
+    /// A cloud transcribe or provider voice request failed; `notice` is a
+    /// safe one-liner with no provider text, URL or key.
+    case cloudSpeechFailed(SpeechFailure)
 }
 
 /// Why listening could not start. The raw values are the codes in the log.

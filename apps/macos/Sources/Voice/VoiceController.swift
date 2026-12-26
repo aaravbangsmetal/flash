@@ -18,12 +18,17 @@ import Speech
 /// Both voices are metered from their real samples and published about 30
 /// times a second through `onLevels`.
 @MainActor
-public final class VoiceController: NSObject, InterruptibleVoiceIO {
+public final class VoiceController: NSObject, InterruptibleVoiceIO, SpeechRoutingHost, LiveAudioVoiceIO {
     public var onPartial: ((String) -> Void)?
     public var onFinal: ((String) -> Void)?
     public var onInterrupt: (() -> Void)?
     public var onLevels: ((VoiceLevels) -> Void)?
     public var onStatus: ((VoiceStatus) -> Void)?
+    /// Cloud speech requests (`speech.transcribe`, `speech.synthesize`). nil
+    /// falls back to on-device speech and system voices.
+    public weak var speechRouter: (any SpeechRouting)?
+    /// Microphone PCM16 chunks while a live engine is running.
+    public var onAudioChunk: ((Data, Int) -> Void)?
 
     /// The one format every speech buffer is converted to before playback.
     public static let playbackFormat = AVAudioFormat(
@@ -46,6 +51,17 @@ public final class VoiceController: NSObject, InterruptibleVoiceIO {
     private var speechStartedAt: ContinuousClock.Instant?
     private let renderer: SpeechRenderer?
 
+    // Provider voice: sentences waiting for `speech.synthesize`, one in flight
+    // at a time so the returned audio schedules in the order it was written.
+    private struct TTSItem {
+        let id: String
+        let text: String
+        let generation: Int
+    }
+    private var ttsQueue: [TTSItem] = []
+    private var ttsInFlight: TTSItem?
+    private var ttsCounter = 0
+
     // The voice-processing engine: mic tap plus Flash's speech.
     private let engine = AVAudioEngine()
     private let speechPlayer = AVAudioPlayerNode()
@@ -64,6 +80,17 @@ public final class VoiceController: NSObject, InterruptibleVoiceIO {
     private var continuation: AsyncStream<AnalyzerInput>.Continuation?
     private var tapInstalled = false
 
+    /// What the open mic is for: on-device Apple speech, cloud transcription,
+    /// or streaming PCM16 to a live engine.
+    private enum ListeningMode: Equatable {
+        case onDevice
+        case cloud
+        case live(rate: Int)
+    }
+    private var mode: ListeningMode = .onDevice
+    private var cloudRecorder = CloudTurnRecorder()
+    private var cloudTranscribing = false
+
     private var transcript = TranscriptAccumulator()
     private var activity = SpeechActivityDetector()
     private var bargeIn = BargeInDetector()
@@ -77,7 +104,7 @@ public final class VoiceController: NSObject, InterruptibleVoiceIO {
     private var flashTimeline = VoiceLevelTimeline()
     private var levelTask: Task<Void, Never>?
 
-    private enum SpeechPath {
+    public enum SpeechPath: Equatable, Sendable {
         case voiceProcessing
         case outputOnly
     }
@@ -96,20 +123,63 @@ public final class VoiceController: NSObject, InterruptibleVoiceIO {
         speechPlayer.engine === engine
     }
 
+    /// Read-only nodes for the Voice checks: the player that plays Flash's
+    /// speech and the engine that owns the mic tap must be the same engine.
+    public var speechPlayerNode: AVAudioPlayerNode { speechPlayer }
+    public var micEngine: AVAudioEngine { engine }
+
+    /// Where the next speech buffer plays: on the mic's voice-processing engine
+    /// while the mic is open and the engine is running (so echo cancellation
+    /// has Flash's own voice as its reference, #32), otherwise on the
+    /// output-only engine that never opens the mic.
+    public static func playbackPath(
+        current: SpeechPath?,
+        micLive: Bool,
+        engineRunning: Bool,
+        playerConnected: Bool
+    ) -> SpeechPath {
+        if let current {
+            return current == .voiceProcessing && playerConnected && engineRunning
+                ? .voiceProcessing
+                : .outputOnly
+        }
+        return micLive && engineRunning && playerConnected ? .voiceProcessing : .outputOnly
+    }
+
     private var speechActive: Bool {
-        rendering || !sentences.isEmpty || queuedBuffers > 0
+        rendering || !sentences.isEmpty || queuedBuffers > 0 || !ttsQueue.isEmpty || ttsInFlight != nil
+    }
+
+    /// True when answers use the provider voice and the core bridge exists.
+    private var usesProviderVoice: Bool {
+        SettingsKeys.voiceSource.read() == .provider && speechRouter != nil
     }
 
     // MARK: VoiceIO
 
     public func start() {
         guard !isListening else { return }
+        mode = SettingsKeys.speechToText.read() == .cloud ? .cloud : .onDevice
         isListening = true
         listenGeneration += 1
         let generation = listenGeneration
         setupTask?.cancel()
         setupTask = Task { [weak self] in
             await self?.beginListening(generation: generation)
+        }
+    }
+
+    /// Opens the mic for a live engine. Local transcription stays off; the tap
+    /// sends mono PCM16 chunks at `rate` to `onAudioChunk`.
+    public func startLive(rate: Int) {
+        guard !isListening else { return }
+        mode = .live(rate: rate)
+        isListening = true
+        listenGeneration += 1
+        let generation = listenGeneration
+        setupTask?.cancel()
+        setupTask = Task { [weak self] in
+            await self?.beginLiveListening(generation: generation)
         }
     }
 
@@ -124,13 +194,13 @@ public final class VoiceController: NSObject, InterruptibleVoiceIO {
     public func speak(_ text: String) {
         guard !text.isEmpty else { return }
         for sentence in chunker.append(text) {
-            enqueue(sentence)
+            enqueueUtterance(sentence)
         }
     }
 
     public func finishSpeaking() {
         if let remainder = chunker.flush() {
-            enqueue(remainder)
+            enqueueUtterance(remainder)
         }
     }
 
@@ -138,6 +208,8 @@ public final class VoiceController: NSObject, InterruptibleVoiceIO {
         let wasActive = speechActive
         chunker.reset()
         sentences.removeAll()
+        ttsQueue.removeAll()
+        ttsInFlight = nil
         speechGeneration += 1
         if rendering {
             synthesizer.stopSpeaking(at: .immediate)
@@ -159,6 +231,14 @@ public final class VoiceController: NSObject, InterruptibleVoiceIO {
 
     // MARK: Speech out
 
+    private func enqueueUtterance(_ sentence: String) {
+        if usesProviderVoice {
+            enqueueProvider(sentence)
+        } else {
+            enqueue(sentence)
+        }
+    }
+
     private func enqueue(_ sentence: String) {
         if !speechActive {
             speechStartedAt = .now
@@ -166,6 +246,95 @@ public final class VoiceController: NSObject, InterruptibleVoiceIO {
         sentences.append(sentence)
         renderNext()
         startLevelsIfNeeded()
+    }
+
+    /// One sentence for the provider voice. The core answers with
+    /// `speech.audio`, which plays through the same player as system speech.
+    private func enqueueProvider(_ sentence: String) {
+        if !speechActive {
+            speechStartedAt = .now
+        }
+        ttsCounter += 1
+        ttsQueue.append(
+            TTSItem(
+                id: "tts-\(ttsCounter)-\(speechGeneration)",
+                text: sentence,
+                generation: speechGeneration
+            )
+        )
+        pumpProviderSpeech()
+        startLevelsIfNeeded()
+    }
+
+    private func pumpProviderSpeech() {
+        guard ttsInFlight == nil, let router = speechRouter else { return }
+        guard !ttsQueue.isEmpty else {
+            speechDidChange()
+            return
+        }
+        let item = ttsQueue.removeFirst()
+        guard item.generation == speechGeneration else {
+            pumpProviderSpeech()
+            return
+        }
+        ttsInFlight = item
+        let configured = SettingsKeys.providerVoice.read().trimmingCharacters(in: .whitespacesAndNewlines)
+        let voice = configured.isEmpty ? nil : configured
+        Task { [weak self] in
+            let result = await router.synthesize(text: item.text, voice: voice)
+            guard let self else { return }
+            self.providerAudioArrived(item, result)
+        }
+    }
+
+    private func providerAudioArrived(_ item: TTSItem, _ result: Result<SpeechAudio, SpeechRouteError>) {
+        guard item.generation == speechGeneration else { return }
+        if ttsInFlight?.id == item.id {
+            ttsInFlight = nil
+        }
+        switch result {
+        case .success(let audio):
+            if let buffer = decodedPCM16(audio.pcm16, rate: audio.rate) {
+                schedule(buffer, generation: item.generation)
+            } else {
+                FlashLog.speech.error("speech failed code=bad_audio")
+                onStatus?(.cloudSpeechFailed(SpeechFailure(.provider(ProviderFailure(code: .badResponse)))))
+            }
+        case .failure(let error):
+            let failure = SpeechFailure(error)
+            FlashLog.speech.error("speech failed code=\(failure.code, privacy: .public)")
+            onStatus?(.cloudSpeechFailed(failure))
+        }
+        if ttsQueue.isEmpty, ttsInFlight == nil {
+            speechDidChange()
+        } else {
+            pumpProviderSpeech()
+        }
+    }
+
+    /// Plays one `audio` event from a live engine through the voice engine:
+    /// the voice-processing engine while the mic is open (so echo cancellation
+    /// cancels it and the barge-in detector hears only the user), otherwise the
+    /// output-only engine.
+    public func playAudio(_ pcm16: Data, rate: Int) {
+        guard let buffer = decodedPCM16(pcm16, rate: rate) else {
+            FlashLog.speech.error("live audio failed code=bad_audio")
+            return
+        }
+        if !speechActive {
+            speechStartedAt = .now
+        }
+        schedule(buffer, generation: speechGeneration)
+        startLevelsIfNeeded()
+    }
+
+    /// Converts protocol PCM16 at `rate` into the one playback format, using
+    /// the same locked converter system speech uses.
+    private func decodedPCM16(_ pcm16: Data, rate: Int) -> AVAudioPCMBuffer? {
+        guard let renderer, let source = PCM16Audio.buffer(pcm16: pcm16, rate: rate) else {
+            return nil
+        }
+        return renderer.convert(source)
     }
 
     private func renderNext() {
@@ -235,13 +404,16 @@ public final class VoiceController: NSObject, InterruptibleVoiceIO {
     /// on so its sentences never overlap; it moves to the output-only engine
     /// only if the mic engine has stopped.
     private func playbackPlayer() -> AVAudioPlayerNode? {
-        if speechPath == nil {
-            speechPath = micLive && engine.isRunning ? .voiceProcessing : .outputOnly
-        }
-        if speechPath == .voiceProcessing, speechPlayerConnected, engine.isRunning {
+        let path = Self.playbackPath(
+            current: speechPath,
+            micLive: micLive,
+            engineRunning: engine.isRunning,
+            playerConnected: speechPlayerConnected
+        )
+        speechPath = path
+        if path == .voiceProcessing {
             return speechPlayer
         }
-        speechPath = .outputOnly
         return outputOnlyPlayer()
     }
 
@@ -362,6 +534,28 @@ public final class VoiceController: NSObject, InterruptibleVoiceIO {
     private func beginListening(generation: Int) async {
         let started = ContinuousClock.now
         guard isListening, generation == listenGeneration else { return }
+        if mode == .cloud {
+            // Cloud speech-to-text only needs the mic; Apple's speech
+            // recognition never starts, so its permission isn't asked for.
+            guard await requestMicrophoneAccess() else {
+                fail(.microphoneDenied, generation: generation)
+                return
+            }
+            guard isListening, generation == listenGeneration else { return }
+            do {
+                try startEngine(analyzerFormat: nil)
+            } catch {
+                fail(.audioEngineFailed, generation: generation)
+                return
+            }
+            micLive = true
+            startLevelsIfNeeded()
+            FlashLog.voice.info(
+                "listening ms=\(FlashLog.milliseconds(since: started), privacy: .public) cloud=true"
+            )
+            onStatus?(.listening)
+            return
+        }
         if let failure = await requestPermissions() {
             fail(failure, generation: generation)
             return
@@ -461,6 +655,28 @@ public final class VoiceController: NSObject, InterruptibleVoiceIO {
         onStatus?(.listening)
     }
 
+    private func beginLiveListening(generation: Int) async {
+        let started = ContinuousClock.now
+        guard isListening, generation == listenGeneration, case .live = mode else { return }
+        guard await requestMicrophoneAccess() else {
+            fail(.microphoneDenied, generation: generation)
+            return
+        }
+        guard isListening, generation == listenGeneration else { return }
+        do {
+            try startEngine(analyzerFormat: nil)
+        } catch {
+            fail(.audioEngineFailed, generation: generation)
+            return
+        }
+        micLive = true
+        startLevelsIfNeeded()
+        FlashLog.voice.info(
+            "live listening ms=\(FlashLog.milliseconds(since: started), privacy: .public)"
+        )
+        onStatus?(.listening)
+    }
+
     private func discard(_ analyzer: SpeechAnalyzer) {
         resultsTask?.cancel()
         resultsTask = nil
@@ -469,7 +685,10 @@ public final class VoiceController: NSObject, InterruptibleVoiceIO {
         Task { await analyzer.cancelAndFinishNow() }
     }
 
-    private func startEngine(analyzerFormat: AVAudioFormat) throws {
+    /// Opens the voice-processing engine and installs the tap for the current
+    /// mode: Apple's analyzer when `analyzerFormat` is given, otherwise PCM16
+    /// for cloud transcription or a live engine.
+    private func startEngine(analyzerFormat: AVAudioFormat?) throws {
         let inputNode = engine.inputNode
         if !inputNode.isVoiceProcessingEnabled {
             try inputNode.setVoiceProcessingEnabled(true)
@@ -480,12 +699,6 @@ public final class VoiceController: NSObject, InterruptibleVoiceIO {
         guard inputFormat.sampleRate > 0, inputFormat.channelCount > 0 else {
             throw VoiceError.noInputFormat
         }
-        guard let converter = AVAudioConverter(from: inputFormat, to: analyzerFormat) else {
-            throw VoiceError.noConverter
-        }
-        guard let continuation = self.continuation else {
-            throw VoiceError.noStream
-        }
         // Flash's speech joins this engine after voice processing is on, so
         // the processed output it cancels against includes Flash's voice.
         if !speechPlayerConnected, let playbackFormat = Self.playbackFormat {
@@ -493,24 +706,75 @@ public final class VoiceController: NSObject, InterruptibleVoiceIO {
             speechPlayer.installTap(onBus: 0, bufferSize: 4_800, format: nil, block: flashLevelTap())
             speechPlayerConnected = true
         }
-        let tapBlock = AudioTap.block(
-            converter: converter,
-            outputFormat: analyzerFormat,
-            inputSampleRate: inputFormat.sampleRate,
-            continuation: continuation,
-            onLevels: { [weak self] levels, frameDuration, audioTime in
-                DispatchQueue.main.async {
-                    MainActor.assumeIsolated {
-                        self?.handleLevels(
-                            levels,
-                            frameDuration: frameDuration,
-                            audioTime: audioTime
-                        )
-                    }
+        let onLevels: @Sendable ([Float], TimeInterval, TimeInterval) -> Void = { [weak self] levels, frameDuration, audioTime in
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    self?.handleLevels(
+                        levels,
+                        frameDuration: frameDuration,
+                        audioTime: audioTime
+                    )
                 }
             }
-        )
-        let bufferSize = AVAudioFrameCount(max(1, Int(inputFormat.sampleRate * 0.1)))
+        }
+        let tapBlock: AVAudioNodeTapBlock
+        let bufferSize: AVAudioFrameCount
+        if let analyzerFormat {
+            guard let converter = AVAudioConverter(from: inputFormat, to: analyzerFormat) else {
+                throw VoiceError.noConverter
+            }
+            guard let continuation = self.continuation else {
+                throw VoiceError.noStream
+            }
+            tapBlock = AudioTap.block(
+                converter: converter,
+                outputFormat: analyzerFormat,
+                inputSampleRate: inputFormat.sampleRate,
+                continuation: continuation,
+                onLevels: onLevels
+            )
+            bufferSize = AVAudioFrameCount(max(1, Int(inputFormat.sampleRate * 0.1)))
+        } else {
+            let targetRate: Int
+            let chunkSeconds: Double
+            switch mode {
+            case .cloud:
+                targetRate = LiveMediaPolicy.cloudSampleRate
+                chunkSeconds = 0.1
+            case .live(let rate):
+                targetRate = rate
+                chunkSeconds = 0.04
+            case .onDevice:
+                throw VoiceError.noStream
+            }
+            guard let pcmFormat = AVAudioFormat(
+                commonFormat: .pcmFormatInt16,
+                sampleRate: Double(targetRate),
+                channels: 1,
+                interleaved: true
+            ), let converter = AVAudioConverter(from: inputFormat, to: pcmFormat) else {
+                throw VoiceError.noConverter
+            }
+            let isCloud = mode == .cloud
+            tapBlock = AudioPCMTap.block(
+                converter: converter,
+                outputFormat: pcmFormat,
+                inputSampleRate: inputFormat.sampleRate,
+                onChunk: { [weak self] data in
+                    DispatchQueue.main.async {
+                        MainActor.assumeIsolated {
+                            if isCloud {
+                                self?.handleCloudAudio(data)
+                            } else {
+                                self?.handleLiveAudio(data, rate: targetRate)
+                            }
+                        }
+                    }
+                },
+                onLevels: onLevels
+            )
+            bufferSize = AVAudioFrameCount(max(1, Int(inputFormat.sampleRate * chunkSeconds)))
+        }
         inputNode.installTap(
             onBus: 0,
             bufferSize: bufferSize,
@@ -524,6 +788,60 @@ public final class VoiceController: NSObject, InterruptibleVoiceIO {
         FlashLog.voice.info(
             "engine started rate=\(Int(inputFormat.sampleRate), privacy: .public) channels=\(inputFormat.channelCount, privacy: .public)"
         )
+    }
+
+    // MARK: Cloud and live audio
+
+    private func handleCloudAudio(_ data: Data) {
+        guard isListening, mode == .cloud, micLive, !cloudTranscribing else { return }
+        if cloudRecorder.append(data) {
+            finishCloudTurn()
+        }
+    }
+
+    private func finishCloudTurn() {
+        guard !cloudTranscribing, !cloudRecorder.isEmpty else { return }
+        guard let router = speechRouter else {
+            cloudRecorder.reset()
+            onStatus?(.cloudSpeechFailed(SpeechFailure(.unavailable)))
+            return
+        }
+        cloudTranscribing = true
+        let audio = cloudRecorder.take()
+        activity.reset()
+        transcript.reset()
+        let generation = listenGeneration
+        let started = ContinuousClock.now
+        Task { [weak self] in
+            let result = await router.transcribe(
+                pcm16: audio,
+                rate: LiveMediaPolicy.cloudSampleRate,
+                language: nil
+            )
+            guard let self, self.isListening, self.listenGeneration == generation, self.mode == .cloud else {
+                return
+            }
+            self.cloudTranscribing = false
+            switch result {
+            case .success(let text):
+                let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                FlashLog.voice.info(
+                    "cloud transcribe ok ms=\(FlashLog.milliseconds(since: started), privacy: .public) bytes=\(audio.count, privacy: .public)"
+                )
+                if !trimmed.isEmpty {
+                    self.onFinal?(trimmed)
+                }
+            case .failure(let error):
+                let failure = SpeechFailure(error)
+                FlashLog.voice.error("cloud transcribe failed code=\(failure.code, privacy: .public)")
+                self.onStatus?(.cloudSpeechFailed(failure))
+            }
+        }
+    }
+
+    private func handleLiveAudio(_ data: Data, rate: Int) {
+        guard isListening, mode == .live(rate: rate), micLive else { return }
+        onAudioChunk?(data, rate)
     }
 
     private func finishListening(generation: Int) {
@@ -561,6 +879,11 @@ public final class VoiceController: NSObject, InterruptibleVoiceIO {
         transcript.reset()
         activity.reset()
         bargeIn.reset()
+        cloudRecorder.reset()
+        cloudTranscribing = false
+        ttsQueue.removeAll()
+        ttsInFlight = nil
+        mode = .onDevice
         userTimeline.reset()
         turnPeak = 0
         lastAudioTime = 0
@@ -661,6 +984,11 @@ public final class VoiceController: NSObject, InterruptibleVoiceIO {
             ) {
                 handleBargeIn()
             }
+            // A live engine's core owns turn detection; cloud transcription
+            // pauses outside its own silence detector and while a request is
+            // in flight.
+            if case .live = mode { continue }
+            if mode == .cloud, cloudTranscribing { continue }
             if let event = activity.process(level: level, frameDuration: frameDuration) {
                 switch event {
                 case .speechStarted:
@@ -673,6 +1001,15 @@ public final class VoiceController: NSObject, InterruptibleVoiceIO {
     }
 
     private func finishUserTurn(at time: TimeInterval, reason: StaticString) {
+        switch mode {
+        case .live:
+            return
+        case .cloud:
+            finishCloudTurn()
+            return
+        case .onDevice:
+            break
+        }
         if let text = transcript.finishTurn(at: time) {
             let peak = Int(VoiceLevelMeter.dbfs(rms: Double(turnPeak)).rounded())
             FlashLog.voice.info(
