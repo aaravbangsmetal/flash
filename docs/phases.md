@@ -103,7 +103,7 @@ After this phase, Flash works end to end on a Mac: you tap ⌃⌥, ask, and it d
 - [x] **P2.6 Restyle by voice.** Instant "bigger", "make it red", "move that" and "pin that" for marks and cards.
 - [ ] **P2.7 Speed run.** Time every route from key-up to first action to done, and record the results in `docs/evidence.md`.
 - [ ] **P2.8 More voices.** A cloud or local speech-to-text option and a voice provider option.
-- [ ] **P2.9 Auto-update** (requires a decision on the dependency) and signed, notarised releases.
+- [x] **P2.9 Auto-update** (requires a decision on the dependency) and signed, notarised releases.
 
 ## Phase 3: Windows and Linux
 

@@ -6,6 +6,14 @@
 - **Tags:** `vX.Y.Z` on `main`. The tag is the version; there's no separate version file to edit.
 - **Build number:** the workflow's run number, written into `CFBundleVersion`.
 
+## Architectures
+
+Releases are **arm64 only** ([D20](decisions.md#d20-arm64-only-releases), resolves #11).
+
+Xcode 27 deprecates the `x86_64` slice for Flash's macOS 26 deployment target, and macOS 26 is the last release for Intel Macs. `scripts/package` builds `flash-core` for `aarch64-apple-darwin` and `FlashApp` with `swift build --arch arm64`, then checks that `lipo -archs` reports only `arm64`. There is no `lipo` step and no `x86_64-apple-darwin` Rust target to install.
+
+Sparkle's own `Sparkle.framework` is still universal; only Flash's executable and static core are arm64. `dist/appcast.xml` carries `<sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>`, so Sparkle will not offer a release to an Intel Mac. If Intel support returns, add the slice back in `scripts/package` and `.github/workflows/release.yml` and give the appcast an `x86_64` item.
+
 ## How a release is made
 
 1. Make sure `main` is green.
@@ -15,15 +23,81 @@
    git push origin v0.1.0
    ```
 3. `.github/workflows/release.yml` then:
-   - builds the core for `aarch64-apple-darwin` and `x86_64-apple-darwin` and joins them with `lipo`;
-   - builds and bundles `Flash.app`;
-   - **if the signing secrets are set,** signs it with the Developer ID, notarises it and staples the ticket; otherwise it ad-hoc signs it and says so in the notes;
-   - zips the app with `ditto` and writes a SHA-256 checksum;
-   - writes release notes from the Conventional Commits since the last tag;
-   - creates a **draft** GitHub release with the zip and checksum attached.
+   - runs `scripts/check`;
+   - **if the signing secrets are set,** imports the Developer ID certificate into a temporary keychain;
+   - writes `notes.md` with `scripts/release-notes` (plus a note when the build won't be signed);
+   - runs `scripts/package <version> <run number>`, which:
+     - builds the arm64 core and app and bundles `Flash.app` with `scripts/bundle`;
+     - **if the Developer ID and notary secrets are set,** signs with the hardened runtime, notarises with `notarytool --wait`, staples the ticket and validates it; otherwise ad-hoc signs and prints that it did;
+     - zips the app with `ditto`, writes `Flash-<version>.zip.sha256`;
+     - generates `dist/appcast.xml` from the version, build number, release notes and download URL, signed with the Sparkle EdDSA key when `SPARKLE_ED_PRIVATE_KEY` is set;
+   - creates a **draft** GitHub release with `Flash-<version>.zip`, its `.sha256` and `appcast.xml` attached. `0.x` and `-` tags get `--prerelease`.
 4. A maintainer reads the draft, edits the notes, and publishes it.
+5. Publishing fires the workflow's `feed` job, which downloads `appcast.xml` from that release and commits it to the `appcast` branch. That branch is the stable feed URL baked into signed builds:
+   `https://raw.githubusercontent.com/<owner>/<repo>/appcast/appcast.xml`.
+   Drafts never reach the feed, so nobody is offered an unpublished build. The feed keeps one item; Sparkle downloads the full zip.
 
-If GitHub's macOS runners aren't available, `scripts/package <version>` produces the same zip and checksum locally. Upload them with `gh release create --draft`.
+If GitHub's macOS runners aren't available, `scripts/package 0.1.0 1` produces the same files in `dist/` locally (ad-hoc unless the environment in [Signing secrets](#signing-secrets) is set). Upload them with `gh release create --draft`.
+
+## Auto-update
+
+Flash updates through [Sparkle](https://sparkle-project.org) 2.11.1 (D19, MIT). It is the only Swift package and lives behind the `Updates` target.
+
+- **Startup.** `FlashApp` calls `Updater.shared.start()` once. `Updater` owns `SPUStandardUpdaterController` and starts it only when `Info.plist` has an HTTPS `SUFeedURL` and a 32-byte `SUPublicEDKey`. Local dev builds and ad-hoc releases have neither, so Sparkle never starts and nothing prompts.
+- **Settings.** Settings › About has a native **Check for Updates…** button. It is disabled on builds without a configured feed and calls Sparkle's standard check otherwise.
+- **Info.plist keys.** `scripts/bundle` writes these:
+  - `SUEnableAutomaticChecks` `true` and `SUScheduledCheckInterval` `86400`: a background check once a day; Sparkle shows its standard alert and the user chooses when to install.
+  - `SUFeedURL` from `FLASH_FEED_URL` and `SUPublicEDKey` from `FLASH_PUBLIC_ED_KEY`, when set. The release workflow sets both only for Developer ID signed builds that have both Sparkle keys.
+- **Channels.** `UpdateChannelPolicy` gives `0.x` previews and pre-release versions the `beta` channel; `1.0.0` and later stable releases see only Sparkle's default channel. `scripts/package` writes the same rule into the appcast: `0.*` and `*-*` items carry `<sparkle:channel>beta</sparkle:channel>`, stable items carry none.
+- **Appcast.** One RSS item per release:
+
+  ```xml
+  <item>
+    <title>Flash 0.1.0</title>
+    <sparkle:version>1</sparkle:version>
+    <sparkle:shortVersionString>0.1.0</sparkle:shortVersionString>
+    <sparkle:channel>beta</sparkle:channel>
+    <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+    <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+    <description><![CDATA[<h3>Features</h3>…]]></description>
+    <enclosure url="https://github.com/…/releases/download/v0.1.0/Flash-0.1.0.zip"
+               sparkle:edSignature="…" length="1234567" type="application/octet-stream"/>
+  </item>
+  ```
+
+  `sparkle:version` is `CFBundleVersion` (the run number), `sparkle:shortVersionString` is the tag's version, and the description is the release notes turned into simple HTML.
+- **Signatures.** Sparkle verifies the enclosure's EdDSA signature with the app's `SUPublicEDKey` before extracting an update, and checks that the downloaded app is signed by the same team as the running app. That is why the updater is enabled only in Developer ID signed builds. The pure `Updates` code checks the key and signature shapes and verifies Ed25519 signatures with CryptoKit (`UpdateSignature`); `UpdaterChecks` covers a real keypair, tampered data, the wrong key and malformed values. The appcast's `edSignature` and `length` come from Sparkle's `sign_update`, which ships in the package's binary artifact (`.build/artifacts/sparkle/Sparkle/bin`).
+- **Not run live.** A live update needs a published release, a Developer ID signed host app and its notarised zip behind the `appcast` branch. It has not been run here; `scripts/package` with the secrets set and a published release will be the first live test.
+
+## Sparkle keys
+
+Generate one EdDSA key pair with Sparkle's tool (it keeps the private key in your login Keychain):
+
+```sh
+swift package --package-path apps/macos resolve
+apps/macos/.build/artifacts/sparkle/Sparkle/bin/generate_keys
+# prints the public key; copy it into SPARKLE_PUBLIC_ED_KEY below
+apps/macos/.build/artifacts/sparkle/Sparkle/bin/generate_keys -x sparkle-private-key
+# export the private key for the repository secret, then delete the file
+```
+
+Never commit the private key, put it in the app bundle or log it. The public key isn't secret.
+
+## Signing secrets
+
+Set these in the repository's Settings › Secrets and variables:
+
+| Name | Kind | What |
+|---|---|---|
+| `DEVELOPER_ID_P12` | secret | Base64 Developer ID Application certificate (`.p12`) |
+| `DEVELOPER_ID_P12_PASSWORD` | secret | Its password |
+| `NOTARY_APPLE_ID`, `NOTARY_TEAM_ID`, `NOTARY_PASSWORD` | secrets | For `notarytool` |
+| `SPARKLE_PUBLIC_ED_KEY` | **variable** | Public EdDSA key; written to `SUPublicEDKey` |
+| `SPARKLE_ED_PRIVATE_KEY` | secret | Contents of the `generate_keys -x` file; signs the appcast's zip |
+
+Until the signing secrets are set, every release is ad-hoc signed and not notarised, has no `SUFeedURL`/`SUPublicEDKey`, carries an unsigned appcast and says so in its notes. Users then need to right-click › Open the first time. The package log states `signed: no (ad-hoc)` and `notarised: no`; with secrets it prints the identity and `notarised: yes`.
+
+For a local run, set the same values in the environment: `FLASH_SIGN_IDENTITY` (the identity name, not the p12), `NOTARY_APPLE_ID`, `NOTARY_TEAM_ID`, `NOTARY_PASSWORD`, `SPARKLE_ED_PRIVATE_KEY` (the key text) or `FLASH_ED_KEY_FILE` (a path to it), `FLASH_FEED_URL`, `FLASH_PUBLIC_ED_KEY`. `FLASH_RELEASE_NOTES` embeds notes in the appcast, and `FLASH_DOWNLOAD_URL_BASE` overrides the zip URL prefix.
 
 ## Signing and entitlements
 
@@ -32,6 +106,8 @@ If GitHub's macOS runners aren't available, `scripts/package <version>` produces
 | Entitlement | Why |
 |---|---|
 | `com.apple.security.device.audio-input` | Voice listens through `AVAudioEngine`'s input node. Under the hardened runtime macOS refuses even to show the Microphone prompt without it ("Policy disallows prompt"), so there is no audio and no turn. |
+
+`scripts/bundle` also embeds `Sparkle.framework` in `Contents/Frameworks`, adds `@executable_path/../Frameworks` to the app's rpath (and removes the build directory SwiftPM records), and signs Sparkle's `Autoupdate`, `Updater.app`, `Downloader.xpc`, `Installer.xpc` and the framework before the app, so the app's seal covers them. Flash isn't sandboxed, so Sparkle needs no entitlement of its own.
 
 Everything else Flash uses needs a usage string or a user grant, not an entitlement:
 - **Speech Recognition:** `NSSpeechRecognitionUsageDescription` in `Info.plist`.
@@ -45,6 +121,7 @@ Everything else Flash uses needs a usage string or a user grant, not an entitlem
 
 ```sh
 codesign -d -r- --entitlements - "dist/Flash Dev.app"
+codesign --verify --deep --strict "dist/Flash.app"
 ```
 
 ### Designated requirements
@@ -53,7 +130,7 @@ macOS stores each permission grant (TCC) against the app's **designated requirem
 
 | Build | Signed with | Designated requirement |
 |---|---|---|
-| Release with the secrets | Developer ID | The default: the bundle ID plus Apple's anchor and the team's certificate. Stable across releases. |
+| Release with the secrets | Developer ID | The default: the bundle ID plus Apple's anchor and the team's certificate. Stable across releases, and the same team lets Sparkle install its updates. |
 | Release without the secrets | Ad hoc | The default for ad hoc: `cdhash H"…"`, this exact build only. |
 | `scripts/dev` | Ad hoc, `FLASH_DEV_SIGNING=1` | `identifier "io.github.aaravbangsmetal.flash.dev"`, stable across rebuilds. |
 
@@ -63,18 +140,6 @@ That requirement is weak on purpose: any ad hoc build with the same identifier s
 
 `FLASH_SIGN_IDENTITY` still wins when it's set, including for `scripts/dev`; a real certificate gives a stable requirement by itself. Nothing in this repo creates certificates or changes a keychain.
 
-## Signing secrets
-
-Set these as repository secrets when signing is ready:
-
-| Secret | What |
-|---|---|
-| `DEVELOPER_ID_P12` | Base64 Developer ID Application certificate |
-| `DEVELOPER_ID_P12_PASSWORD` | Its password |
-| `NOTARY_APPLE_ID`, `NOTARY_TEAM_ID`, `NOTARY_PASSWORD` | For `notarytool` |
-
-Until they're set, every release is an unsigned pre-release. Users then need to right-click › Open the first time, and the release notes explain how.
-
 ## Release notes
 
 Grouped by commit type:
@@ -83,4 +148,4 @@ Grouped by commit type:
 - **Speed** (`perf`)
 - **Other**
 
-Breaking changes are listed first. Contributors are credited by GitHub handle.
+Breaking changes are listed first. Contributors are credited by GitHub handle. The same notes are embedded in the appcast item, so Sparkle shows them in its update alert.

@@ -86,7 +86,7 @@ The window works like System Settings:
 | Control | Background or takeover, apps Flash must never touch |
 | Permissions | Live status of each permission, with a button to fix it |
 | Privacy | What gets sent, history on or off, clear history |
-| About | Version, licenses, links |
+| About | Version, check for updates, licenses, links |
 
 ## Onboarding
 

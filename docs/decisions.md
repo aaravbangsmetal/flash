@@ -351,3 +351,25 @@ Format: **context**, **decision**, **consequences**.
   - Recorded-fixture tests cover empty vs readable screens, non-vision routes, targeted shots, a failed file read, and each provider's request body with fake image bytes; no network or display is touched.
   - Screenshotting is skipped when the shell doesn't implement `screen.shot`, when the route can't carry images, and on unchanged screens after one shot in a session.
   - Screenshots still need the app's Screen Recording permission; a missing permission surfaces through the existing `permission_missing` explanation.
+
+## D19. Sparkle for auto-update
+
+- **Context:** P2.9 needs Flash to check for, verify and install new releases without a manual download. Updates can run executable code, so the feed and each archive must be authenticated, and the app must stay native. Nothing else in the app needs a third-party Swift package.
+- **Decision:** Add [Sparkle](https://sparkle-project.org) 2.11.1 as a Swift package (`apps/macos/Package.resolved` pins the revision) and wrap it in a new `Updates` target. Sparkle is MIT licensed; its bundle also carries permissive third-party notices (bsdiff/bspatch BSD-2-Clause, sais-lite MIT, portable Ed25519 zlib, SUSignatureVerifier BSD-3-Clause). Only `Updates` imports it; `Settings` and `FlashApp` see the small `UpdateChecking` protocol and `Updater`.
+  - A release app is built with `SUFeedURL` (an HTTPS appcast on the repository's `appcast` branch) and `SUPublicEDKey`, and signs each appcast enclosure with an EdDSA key that exists only as a repository secret and in the release runner.
+  - The updater starts at launch only when both keys are present. Local dev builds and ad-hoc releases have neither and never start Sparkle.
+  - Channel and selection logic (version order, `beta` for `0.x` and pre-releases, OS/architecture/build checks, Ed25519 verification) is pure and tested in `UpdaterChecks`; `scripts/package` generates the appcast.
+  - Private keys are never committed or put in the bundle; `docs/release.md` lists the secrets and how to generate them.
+- **Consequences:**
+  - Flash updates itself with Sparkle's standard, localised update UI and EdDSA verification; the app bundle grows by the framework and its helpers (signed with the app).
+  - Automatic updates are meaningful only for Developer ID signed releases: Sparkle refuses to install an update signed by a different team, so ad-hoc builds leave the updater off.
+  - This is the only Swift package allowed without a new decision. Any other dependency still needs its own entry.
+
+## D20. Arm64-only releases
+
+- **Context:** #11: `scripts/package 0.0.0 1` built a universal `x86_64 arm64` app, but Xcode 27 warns that `x86_64` is deprecated for the macOS 26+ deployment target and future Xcode versions may make it an error. macOS 26 is the last macOS release that supports Intel Macs, and Flash already requires macOS 26.
+- **Decision:** Releases are arm64-only. `scripts/package` builds `flash-core` for `aarch64-apple-darwin` only and `FlashApp` with `swift build --arch arm64`, asserts `lipo -archs` reports `arm64`, and no longer installs the `x86_64-apple-darwin` Rust target or runs `lipo` over the core. The appcast item declares `sparkle:hardwareRequirements` `arm64`. Sparkle's own framework stays universal. `apps/macos/Package.swift` needs no architecture setting because the slice is chosen by the build command.
+- **Consequences:**
+  - The Xcode 27 deprecation warning is gone, release builds are faster and the host-side toolchain is simpler.
+  - Intel Macs running macOS 26 get no release build or update; Sparkle doesn't offer the arm64 item. Supporting them again means restoring the second slice in `scripts/package` and the workflow and adding an `x86_64` appcast item.
+  - Resolves #11.
