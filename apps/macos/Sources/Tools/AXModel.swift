@@ -31,6 +31,57 @@ public struct AXRect: Codable, Sendable, Equatable {
     public var center: CGPoint {
         CGPoint(x: x + width / 2, y: y + height / 2)
     }
+
+    /// The line token from `docs/protocol.md › Screen frames`: `@x,y,w,h`.
+    /// Whole numbers stay whole; fractional points keep their exact value.
+    public var token: String {
+        "@\(Self.format(x)),\(Self.format(y)),\(Self.format(width)),\(Self.format(height))"
+    }
+
+    private static func format(_ value: Double) -> String {
+        guard value.isFinite else { return "0" }
+        let normalized = value == 0 ? 0 : value
+        var text = String(normalized)
+        if text.hasSuffix(".0") {
+            text.removeLast(2)
+        }
+        return text
+    }
+}
+
+/// The first line of `screen.read`: `app "<localized name>" <bundle id>`.
+/// A missing or unusable name or bundle id emits no header, which the safety
+/// gate treats as an unknown app and asks about before acting.
+public enum ScreenReadHeader {
+    public static func line(name: String, bundleID: String) -> String? {
+        let cleanName = sanitize(name)
+        let cleanBundle = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanName.isEmpty,
+              !cleanBundle.isEmpty,
+              !cleanBundle.contains(where: { $0.isWhitespace })
+        else { return nil }
+        return "app \"\(cleanName)\" \(cleanBundle)"
+    }
+
+    /// A header is one line, so a newline in a name becomes a space. Quotes
+    /// stay: the protocol's parser ends the name at the last quote.
+    private static func sanitize(_ raw: String) -> String {
+        var cleaned = ""
+        cleaned.reserveCapacity(raw.count)
+        var pendingSpace = false
+        for scalar in raw.unicodeScalars {
+            if scalar.value < 0x20 || scalar.value == 0x7F || scalar == "\u{00A0}" || scalar == " " {
+                if !cleaned.isEmpty { pendingSpace = true }
+                continue
+            }
+            if pendingSpace {
+                cleaned.append(" ")
+                pendingSpace = false
+            }
+            cleaned.unicodeScalars.append(scalar)
+        }
+        return cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
 }
 
 /// One node of an Accessibility snapshot. Pure data so the compactor can be
@@ -272,6 +323,11 @@ public enum AXCompactor {
         }
         if node.focused {
             line += " [focused]"
+        }
+        // The frame is always the line's last token (docs/protocol.md ›
+        // Screen frames), so the gate reads it without a separate field.
+        if let frame = node.frame {
+            line += " \(frame.token)"
         }
         return line
     }

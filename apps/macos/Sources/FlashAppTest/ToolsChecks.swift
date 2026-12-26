@@ -1,7 +1,9 @@
+import AppKit
 import ApplicationServices
 import Carbon.HIToolbox
 import CoreGraphics
 import Foundation
+import Session
 import Shared
 import Tools
 
@@ -29,6 +31,13 @@ enum ToolsChecks {
         registry.add("tools.app-open-waits-for-front") { try await checkAppOpenWaitsForFront() }
         registry.add("tools.screen-read-waits-for-window") { try await checkScreenReadWaitsForWindow() }
         registry.add("tools.set-value-falls-back-to-typing") { try await checkSetValueFallback() }
+        registry.add("tools.screen-read-header-frames") { try await checkScreenReadHeaderFrames() }
+        registry.add("tools.screen-capture-plan") { try checkScreenCapturePlan() }
+        registry.add("tools.screen-shot-targeting") { try await checkScreenShotTargeting() }
+        registry.add("tools.drag") { try await checkDragTool() }
+        registry.add("tools.user-activity") { try checkUserActivity() }
+        registry.add("tools.takeover-policy") { try checkTakeoverPolicy() }
+        registry.add("tools.user-activity-monitor") { try await checkUserActivityMonitor() }
     }
 
     // MARK: Audit fixes
@@ -91,6 +100,7 @@ enum ToolsChecks {
             store: store,
             reader: reader,
             appPID: { _ in 42 },
+            appInfo: { _ in nil },
             sleeper: ToolSleeper { _ in }
         )
         let read = await tool.run(args: [:])
@@ -105,6 +115,7 @@ enum ToolsChecks {
             store: store,
             reader: never,
             appPID: { _ in 42 },
+            appInfo: { _ in nil },
             sleeper: ToolSleeper { _ in }
         )
         let none = await empty.run(args: [:])
@@ -170,6 +181,110 @@ enum ToolsChecks {
         try expectTrue(missing.error == "permission_missing" && disabled.posted.isEmpty, "api disabled")
     }
 
+    /// #33 app half: `screen.read` starts with the app header and ends every
+    /// framed element line with its global top-left frame, while the store's
+    /// centres stay consistent with those frames (frameless refs have none).
+    private static func checkScreenReadHeaderFrames() async throws {
+        let permissions = FakePermissions()
+        let store = ElementStore()
+        let box = AXElementBox(AXUIElementCreateSystemWide())
+        let tree = AXNode(
+            id: 100,
+            role: "AXWindow",
+            title: "Inbox",
+            frame: AXRect(x: 0, y: 25, width: 1440, height: 875),
+            children: [
+                AXNode(
+                    id: 101,
+                    role: "AXButton",
+                    title: "Send",
+                    frame: AXRect(x: 1200, y: 700, width: 80, height: 32)
+                ),
+                AXNode(
+                    id: 102,
+                    role: "AXStaticText",
+                    value: "Draft",
+                    frame: AXRect(x: -10.5, y: 160.25, width: 800, height: 300.5)
+                ),
+                AXNode(id: 103, role: "AXButton", title: "No Frame"),
+                AXNode(
+                    id: 104,
+                    role: "AXButton",
+                    title: "Collapsed",
+                    frame: AXRect(x: 0, y: 0, width: 0, height: 10)
+                ),
+            ]
+        )
+        let read = AXTreeRead(
+            tree: tree,
+            elements: [100: box, 101: box, 102: box, 103: box, 104: box]
+        )
+        let reader = RecordingReader(result: read)
+        let tool = ScreenReadTool(
+            permissions: permissions,
+            store: store,
+            reader: reader,
+            appPID: { name in name == "Mail" ? 42 : nil },
+            appInfo: { pid in
+                pid == 42 ? ScreenAppInfo(name: "Mail", bundleID: "com.apple.mail") : nil
+            },
+            sleeper: ToolSleeper { _ in }
+        )
+        let result = await tool.run(args: ["app": .string("Mail")])
+        try expectTrue(result.ok, "screen.read failed: \(result.error ?? "nil")")
+        let expected = """
+        app "Mail" com.apple.mail
+        #1 window "Inbox" @0,25,1440,875
+        #2 button "Send" @1200,700,80,32
+        #3 static text value="Draft" @-10.5,160.25,800,300.5
+        #4 button "No Frame"
+        """
+        try expectTrue(result.output?.stringValue == expected, "output was:\n\(result.output?.stringValue ?? "nil")")
+        try expectTrue(store.count == 4, "collapsed element kept a reference: \(store.count)")
+        try expectTrue(store.box(for: "#4") != nil, "frameless ref missing from store")
+        try expectTrue(store.center(for: "#1") == CGPoint(x: 720, y: 462.5), "window centre \(String(describing: store.center(for: "#1")))")
+        try expectTrue(store.center(for: "#2") == CGPoint(x: 1240, y: 716), "send centre")
+        try expectTrue(store.center(for: "#3") == CGPoint(x: 389.5, y: 310.5), "draft centre")
+        try expectTrue(store.center(for: "#4") == nil, "frameless ref got a point centre")
+
+        // A missing app identity omits the header so the gate treats it as unknown.
+        let anonymous = ScreenReadTool(
+            permissions: permissions,
+            store: ElementStore(),
+            reader: RecordingReader(result: read),
+            appPID: { _ in 42 },
+            appInfo: { _ in nil },
+            sleeper: ToolSleeper { _ in }
+        )
+        let noHeader = await anonymous.run(args: [:])
+        try expectTrue(
+            noHeader.output?.stringValue?.hasPrefix("app ") == false,
+            "unexpected header: \(noHeader.output?.stringValue ?? "nil")"
+        )
+
+        // Header formatting: quotes stay, whitespace collapses, bad ids omit it.
+        try expectTrue(
+            ScreenReadHeader.line(name: "Mail", bundleID: "com.apple.mail") == #"app "Mail" com.apple.mail"#,
+            "plain header"
+        )
+        try expectTrue(
+            ScreenReadHeader.line(name: #"Bob's "Best" App"#, bundleID: "com.example.app")
+                == #"app "Bob's "Best" App" com.example.app"#,
+            "quoted header"
+        )
+        try expectTrue(
+            ScreenReadHeader.line(name: "  Notes \n\t Pro ", bundleID: "com.apple.Notes")
+                == #"app "Notes Pro" com.apple.Notes"#,
+            "sanitized name"
+        )
+        for (name, bundle) in [("", "com.apple.mail"), ("  ", "com.apple.mail"), ("Mail", ""), ("Mail", "com.apple mail")] {
+            try expectTrue(
+                ScreenReadHeader.line(name: name, bundleID: bundle) == nil,
+                "bad header \(name) \(bundle)"
+            )
+        }
+    }
+
     // MARK: Fixtures
 
     private static let recordedTree = """
@@ -177,22 +292,25 @@ enum ToolsChecks {
       "id": 1,
       "role": "AXWindow",
       "title": "Notes",
+      "frame": {"x": 0, "y": 25, "width": 1200, "height": 800},
       "children": [
         {
           "id": 2,
           "role": "AXGroup",
           "title": "Toolbar",
+          "frame": {"x": 0, "y": 25, "width": 1200, "height": 52},
           "children": [
-            {"id": 3, "role": "AXButton", "title": "New Note"},
-            {"id": 4, "role": "AXButton", "title": "Delete", "enabled": false},
+            {"id": 3, "role": "AXButton", "title": "New Note", "frame": {"x": 16, "y": 37, "width": 96, "height": 28}},
+            {"id": 4, "role": "AXButton", "title": "Delete", "enabled": false, "frame": {"x": 120, "y": 37, "width": 80, "height": 28}},
             {"id": 5, "role": "AXSplitter"}
           ]
         },
         {
           "id": 6,
           "role": "AXGroup",
+          "frame": {"x": 0, "y": 77, "width": 300, "height": 748},
           "children": [
-            {"id": 7, "role": "AXStaticText", "value": "  All Notes \\n"},
+            {"id": 7, "role": "AXStaticText", "value": "  All Notes \\n", "frame": {"x": 16, "y": 93, "width": 120, "height": 20}},
             {"id": 8, "role": "AXImage"}
           ]
         },
@@ -216,20 +334,23 @@ enum ToolsChecks {
           "role": "AXTextField",
           "subrole": "AXSecureTextField",
           "title": "Password",
-          "value": "hunter2"
+          "value": "hunter2",
+          "frame": {"x": 300, "y": 200, "width": 200, "height": 24}
         },
         {
           "id": 13,
           "role": "AXTextField",
           "title": "Search",
           "value": "hello \\"world\\"",
-          "focused": true
+          "focused": true,
+          "frame": {"x": 300, "y": 60, "width": 200, "height": 28}
         },
         {
           "id": 14,
           "role": "AXTextArea",
           "title": "Body",
-          "value": "line one\\nline two"
+          "value": "line one\\nline two",
+          "frame": {"x": 16.5, "y": 240.25, "width": 400, "height": 300.5}
         },
         {
           "id": 15,
@@ -260,11 +381,10 @@ enum ToolsChecks {
             screenshotStore: ScreenshotStore(directory: directory),
             input: input
         )
-        let expected = ProtocolTool.all.filter { $0 != "ui.drag" }
+        let expected = ProtocolTool.all
         try expectTrue(registry.names == expected, "names \(registry.names), expected \(expected)")
-        try expectTrue(registry.names.count == 16, "expected 16 tools, got \(registry.names.count)")
-        let drag = await registry.run(name: "ui.drag", args: [:])
-        try expectTrue(!drag.ok && drag.error == "unknown_tool", "ui.drag should be unknown_tool")
+        try expectTrue(registry.names.count == 17, "expected 17 tools, got \(registry.names.count)")
+        try expectTrue(registry.handler(named: "ui.drag") != nil, "ui.drag not registered")
         try expectTrue(input.posted.isEmpty && input.warps.isEmpty, "registration posted input")
     }
 
@@ -272,17 +392,24 @@ enum ToolsChecks {
         let root = try decodeFixture()
         let compacted = AXCompactor.compact(root)
         let expected = """
-        #1 window "Notes"
-        #2 group "Toolbar"
-        #3 button "New Note"
-        #4 button "Delete" [disabled]
-        #5 static text value="All Notes"
-        #6 text field "Password" value=<secure>
-        #7 text field "Search" value="hello \\"world\\"" [focused]
-        #8 text area "Body" value="line one line two"
+        #1 window "Notes" @0,25,1200,800
+        #2 group "Toolbar" @0,25,1200,52
+        #3 button "New Note" @16,37,96,28
+        #4 button "Delete" [disabled] @120,37,80,28
+        #5 static text value="All Notes" @16,93,120,20
+        #6 text field "Password" value=<secure> @300,200,200,24
+        #7 text field "Search" value="hello \\"world\\"" [focused] @300,60,200,28
+        #8 text area "Body" value="line one line two" @16.5,240.25,400,300.5
         #9 check box "Remember me" value="1" [disabled]
         """
         try expectTrue(compacted.text == expected, "compacted text was:\n\(compacted.text)")
+        try expectTrue(AXRect(x: -10.5, y: 20.25, width: 300, height: 22.5).token == "@-10.5,20.25,300,22.5", "decimal token")
+        try expectTrue(AXRect(x: 0, y: 0, width: 1, height: 2).token == "@0,0,1,2", "integer token")
+        // Every frame token is the last token on its line.
+        for line in compacted.text.split(separator: "\n") where line.contains("@") {
+            try expectTrue(line.hasPrefix("@") == false, "element line missing reference: \(line)")
+            try expectTrue(line.split(separator: " ").last?.hasPrefix("@") == true, "frame not last: \(line)")
+        }
         try expectTrue(!compacted.truncated, "fixture should not be truncated")
         let expectedReferences: [Int: Int] = [
             1: 1, 2: 2, 3: 3, 4: 4, 5: 7, 6: 12, 7: 13, 8: 14, 9: 15,
@@ -307,7 +434,7 @@ enum ToolsChecks {
         try expectTrue(bounded.text.split(separator: "\n").count == 3, "expected 3 lines")
 
         let empty = AXCompactor.compact(root, limits: AXCompactLimits(maxDepth: 1, maxNodes: 250))
-        try expectTrue(empty.text == "#1 window \"Notes\"", "depth 1 text \(empty.text)")
+        try expectTrue(empty.text == "#1 window \"Notes\" @0,25,1200,800", "depth 1 text \(empty.text)")
     }
 
     private static func checkCompactorSpeed() throws {
@@ -376,6 +503,10 @@ enum ToolsChecks {
             ("ui.type", ["text": .string("hi")], "accessibility"),
             ("ui.keys", ["combo": .string("cmd+c")], "accessibility"),
             ("ui.scroll", ["dx": .number(0), "dy": .number(10)], "accessibility"),
+            ("ui.drag", [
+                "from": .object(["x": .number(1), "y": .number(2)]),
+                "to": .object(["x": .number(3), "y": .number(4)]),
+            ], "accessibility"),
             ("wait", ["until": .object(["target": .string("#1")])], "accessibility"),
         ]
         for (name, args, permission) in cases {
@@ -414,7 +545,8 @@ enum ToolsChecks {
             permissions: permissions,
             store: store,
             reader: reader,
-            appPID: { _ in 42 }
+            appPID: { _ in 42 },
+            appInfo: { _ in nil }
         )
         let result = await tool.run(args: [:])
         try expectTrue(result.ok, "screen.read failed: \(result.error ?? "nil")")
@@ -453,7 +585,8 @@ enum ToolsChecks {
             permissions: permissions,
             store: secondStore,
             reader: secondReader,
-            appPID: { _ in 7 }
+            appPID: { _ in 7 },
+            appInfo: { _ in nil }
         )
         _ = await secondTool.run(args: ["app": .string("Demo")])
         try expectTrue(secondStore.count == 1, "second read kept old refs")
@@ -463,7 +596,8 @@ enum ToolsChecks {
             permissions: permissions,
             store: ElementStore(),
             reader: RecordingReader(result: nil),
-            appPID: { _ in 7 }
+            appPID: { _ in 7 },
+            appInfo: { _ in nil }
         )
         let noWindow = await missing.run(args: [:])
         try expectTrue(noWindow.error == "bad_message", "no window error \(noWindow.error ?? "nil")")
@@ -471,7 +605,8 @@ enum ToolsChecks {
             permissions: permissions,
             store: ElementStore(),
             reader: reader,
-            appPID: { _ in nil }
+            appPID: { _ in nil },
+            appInfo: { _ in nil }
         )
         let noAppResult = await noApp.run(args: [:])
         try expectTrue(noAppResult.error == "bad_message", "no app error \(noAppResult.error ?? "nil")")
@@ -564,6 +699,185 @@ enum ToolsChecks {
         try expectTrue(FileManager.default.fileExists(atPath: shotPath), "cleanup shot missing")
         FlashTools.cleanUpTemporaryFiles()
         try expectTrue(!FileManager.default.fileExists(atPath: shotPath), "session cleanup kept shot")
+    }
+
+    /// #35: the image is sized from the display mode's real pixel scale, a
+    /// region clips to the chosen display and converts to display-local
+    /// points, and Flash's own running application is excluded.
+    private static func checkScreenCapturePlan() throws {
+        let retina = ScreenDisplayMode(width: 1512, height: 982, pixelWidth: 3024, pixelHeight: 1964)
+        try expectTrue(retina.scale == 2, "retina scale \(retina.scale)")
+        let full = try ScreenCapturePlanner.plan(
+            displayFrame: CGRect(x: 0, y: 0, width: 1512, height: 982),
+            displayWidth: 1512,
+            displayHeight: 982,
+            mode: retina,
+            region: nil
+        )
+        try expectTrue(full.sourceRect == CGRect(x: 0, y: 0, width: 1512, height: 982), "full source \(full.sourceRect)")
+        try expectTrue(full.pixelWidth == 3024 && full.pixelHeight == 1964, "full pixels \(full.pixelWidth)x\(full.pixelHeight)")
+        try expectTrue(full.scale == 2, "full scale")
+
+        // A scaled mode: 3024 backing pixels across 1800 points is 1.68x.
+        let scaled = ScreenDisplayMode(width: 1800, height: 1169, pixelWidth: 3024, pixelHeight: 1964)
+        let scaledPlan = try ScreenCapturePlanner.plan(
+            displayFrame: CGRect(x: 0, y: 0, width: 1512, height: 982),
+            displayWidth: 1512,
+            displayHeight: 982,
+            mode: scaled,
+            region: nil
+        )
+        try expectTrue(abs(scaledPlan.scale - 1.68) < 1e-9, "scaled scale \(scaledPlan.scale)")
+        try expectTrue(scaledPlan.pixelWidth == 2540 && scaledPlan.pixelHeight == 1650, "scaled pixels \(scaledPlan.pixelWidth)x\(scaledPlan.pixelHeight)")
+
+        // A region on a second display clips to that display and uses local points.
+        let secondFrame = CGRect(x: 1512, y: 0, width: 1800, height: 1169)
+        let regionPlan = try ScreenCapturePlanner.plan(
+            displayFrame: secondFrame,
+            displayWidth: 1800,
+            displayHeight: 1169,
+            mode: scaled,
+            region: CGRect(x: 1500, y: 10, width: 100, height: 50)
+        )
+        try expectTrue(regionPlan.sourceRect == CGRect(x: 0, y: 10, width: 88, height: 50), "region source \(regionPlan.sourceRect)")
+        try expectTrue(regionPlan.pixelWidth == 148 && regionPlan.pixelHeight == 84, "region pixels \(regionPlan.pixelWidth)x\(regionPlan.pixelHeight)")
+        try expectTrue(abs(regionPlan.scale - 1.68) < 1e-9, "region scale")
+
+        for bad in [
+            CGRect(x: 5000, y: 0, width: 100, height: 100),
+            CGRect(x: 0, y: 0, width: 0, height: 10),
+            CGRect(x: 10, y: 10, width: 0.5, height: 10),
+        ] {
+            do {
+                _ = try ScreenCapturePlanner.plan(
+                    displayFrame: secondFrame,
+                    displayWidth: 1800,
+                    displayHeight: 1169,
+                    mode: scaled,
+                    region: bad
+                )
+                throw CheckFailure("region \(bad) should be invalid")
+            } catch ScreenCaptureError.invalidRegion {
+            } catch {
+                throw error
+            }
+        }
+        do {
+            _ = try ScreenCapturePlanner.plan(
+                displayFrame: secondFrame,
+                displayWidth: 0,
+                displayHeight: 1169,
+                mode: scaled,
+                region: nil
+            )
+            throw CheckFailure("zero display width should be noDisplay")
+        } catch ScreenCaptureError.noDisplay {
+        } catch {
+            throw error
+        }
+        let degenerate = ScreenDisplayMode(width: 0, height: 0, pixelWidth: 0, pixelHeight: 0)
+        try expectTrue(degenerate.scale == 1, "degenerate mode scale")
+
+        let applications = [
+            ScreenRunningApplication(bundleIdentifier: "com.apple.Safari", processID: 10),
+            ScreenRunningApplication(bundleIdentifier: "io.github.fixture.flash", processID: 42),
+            ScreenRunningApplication(bundleIdentifier: "com.example.other", processID: 77),
+        ]
+        try expectTrue(
+            ScreenApplicationExclusion.ownIndexes(
+                in: applications,
+                bundleIdentifier: "io.github.fixture.flash",
+                processID: 99
+            ) == [1],
+            "bundle id exclusion"
+        )
+        try expectTrue(
+            ScreenApplicationExclusion.ownIndexes(
+                in: applications,
+                bundleIdentifier: nil,
+                processID: 77
+            ) == [2],
+            "process id fallback"
+        )
+        try expectTrue(
+            ScreenApplicationExclusion.ownIndexes(
+                in: applications,
+                bundleIdentifier: "",
+                processID: 0
+            ) == [],
+            "empty identity matched"
+        )
+        try expectTrue(
+            ScreenApplicationExclusion.ownIndexes(
+                in: applications,
+                bundleIdentifier: "com.apple.Safari",
+                processID: 42
+            ) == [0, 1],
+            "bundle and pid exclusions"
+        )
+    }
+
+    private static func checkScreenShotTargeting() async throws {
+        let directory = temporaryDirectory().appendingPathComponent("shots", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory.deletingLastPathComponent()) }
+        let store = ScreenshotStore(directory: directory)
+        let captured = CapturedScreen(pngData: Data([0x89, 0x50, 0x4E, 0x47]), width: 2560, height: 1600, scale: 2)
+        let capturer = RecordingCapturer(screen: captured)
+        let script = DisplayIDScript(result: 7)
+        let tool = ScreenShotTool(
+            permissions: FakePermissions(screenRecording: true),
+            store: store,
+            capturer: capturer,
+            displayID: { script.resolve($0) }
+        )
+
+        let mainShot = await tool.run(args: [:])
+        try expectTrue(mainShot.ok, "main shot failed: \(mainShot.error ?? "nil")")
+        try expectTrue(script.requests == [nil], "default display request \(script.requests)")
+        let mainOutput = mainShot.output?.objectValue
+        try expectTrue(mainOutput?["width"]?.intValue == 2560, "main width")
+        try expectTrue(mainOutput?["height"]?.intValue == 1600, "main height")
+        try expectTrue(mainOutput?["scale"]?.doubleValue == 2, "main scale")
+        guard let mainPath = mainOutput?["path"]?.stringValue else {
+            throw CheckFailure("main shot missing path")
+        }
+        let mode = (try FileManager.default.attributesOfItem(atPath: mainPath)[.posixPermissions] as? NSNumber)?.intValue
+        try expectTrue(mode == 0o600, "main shot mode \(mode.map(String.init) ?? "nil")")
+
+        let displayShot = await tool.run(args: ["display": .number(2)])
+        try expectTrue(displayShot.ok, "display shot failed: \(displayShot.error ?? "nil")")
+        try expectTrue(script.requests == [nil, 2], "display request \(script.requests)")
+
+        let region: JSONObject = [
+            "x": .number(-10), "y": .number(20), "width": .number(300), "height": .number(150),
+        ]
+        let regionShot = await tool.run(args: ["display": .number(2), "region": .object(region)])
+        try expectTrue(regionShot.ok, "region shot failed: \(regionShot.error ?? "nil")")
+        let calls = await capturer.calls
+        try expectTrue(calls.count == 3, "capturer calls \(calls.count)")
+        try expectTrue(calls[0] == .init(displayID: 7, region: nil), "main call \(calls[0])")
+        try expectTrue(calls[1] == .init(displayID: 7, region: nil), "display call \(calls[1])")
+        try expectTrue(
+            calls[2] == .init(displayID: 7, region: CGRect(x: -10, y: 20, width: 300, height: 150)),
+            "region call \(calls[2])"
+        )
+        guard let regionPath = regionShot.output?["path"]?.stringValue else {
+            throw CheckFailure("region shot missing path")
+        }
+        let regionMode = (try FileManager.default.attributesOfItem(atPath: regionPath)[.posixPermissions] as? NSNumber)?.intValue
+        try expectTrue(regionMode == 0o600, "region shot mode \(regionMode.map(String.init) ?? "nil")")
+        try expectTrue(regionPath.hasPrefix(directory.path), "region path outside store")
+
+        let badRegion = await tool.run(args: [
+            "region": .object(["x": .number(0), "y": .number(0), "width": .string("wide"), "height": .number(10)]),
+        ])
+        try expectTrue(badRegion.error == "bad_message", "non-number region \(badRegion.error ?? "nil")")
+        try expectTrue(await capturer.calls.count == 3, "bad region reached capturer")
+
+        store.cleanup()
+        for path in [mainPath, regionPath] {
+            try expectTrue(!FileManager.default.fileExists(atPath: path), "cleanup kept \(path)")
+        }
     }
 
     private static func checkKeyCombo() throws {
@@ -673,6 +987,15 @@ enum ToolsChecks {
             huge.getIntegerValueField(.scrollWheelEventPointDeltaAxis2) == Int64(Int32.min),
             "huge horizontal delta"
         )
+
+        // Every synthetic event carries the marker the takeover monitor honours.
+        let synthetic = keyEvents + unicode + clicks + right + middle + [scroll]
+        for event in synthetic {
+            try expectTrue(
+                event.getIntegerValueField(.eventSourceUserData) == InputEventFactory.syntheticMarker,
+                "event type \(event.type.rawValue) missing marker"
+            )
+        }
     }
 
     private static func checkInputDriver() throws {
@@ -1075,6 +1398,232 @@ enum ToolsChecks {
         try expectTrue(missing.error == "bad_message", "url.open missing url")
     }
 
+    // MARK: Drag and takeover
+
+    private static func checkDragTool() async throws {
+        let from = CGPoint(x: 10, y: 20)
+        let to = CGPoint(x: 110, y: 220)
+        let events = InputEventFactory.dragEvents(from: from, to: to)
+        try expectTrue(events.count == 27, "drag event count \(events.count)")
+        try expectTrue(events[0].type == .mouseMoved && events[0].location == from, "drag move")
+        try expectTrue(events[1].type == .leftMouseDown && events[1].location == from, "drag down")
+        try expectTrue(events.last?.type == .leftMouseUp && events.last?.location == to, "drag up")
+        let dragged = Array(events[2..<(events.count - 1)])
+        try expectTrue(dragged.count <= InputEventFactory.maxDragSteps, "drag steps \(dragged.count)")
+        try expectTrue(dragged.allSatisfy { $0.type == .leftMouseDragged }, "drag types")
+        try expectTrue(dragged.first?.location != from && dragged.first?.location != to, "first drag")
+        try expectTrue(dragged.last?.location == to, "last drag \(String(describing: dragged.last?.location))")
+        var previous = from
+        for event in dragged {
+            let point = event.location
+            try expectTrue(
+                point.x >= previous.x && point.y >= previous.y && point.x <= to.x && point.y <= to.y,
+                "drag point \(point) after \(previous)"
+            )
+            previous = point
+        }
+        try expectTrue(events[1].getIntegerValueField(.mouseEventClickState) == 1, "down state")
+        try expectTrue(dragged[0].getIntegerValueField(.mouseEventClickState) == 1, "drag state")
+        try expectTrue(events.last?.getIntegerValueField(.mouseEventClickState) == 1, "up state")
+        for event in events {
+            try expectTrue(
+                event.getIntegerValueField(.eventSourceUserData) == InputEventFactory.syntheticMarker,
+                "drag event missing synthetic marker"
+            )
+        }
+        let still = InputEventFactory.dragEvents(from: from, to: from)
+        try expectTrue(still.count == 3, "zero drag count \(still.count)")
+        try expectTrue(
+            still[0].type == .mouseMoved && still[1].type == .leftMouseDown && still[2].type == .leftMouseUp,
+            "zero drag types"
+        )
+
+        let input = RecordingInput(location: CGPoint(x: 5, y: 6))
+        let driver = InputDriver(poster: input)
+        try expectTrue(driver.drag(from: from, to: to), "driver drag failed")
+        try expectTrue(input.warps == [from], "drag must not restore pointer: \(input.warps)")
+        try expectTrue(input.pointerLocation == to, "drag ended at \(input.pointerLocation)")
+        try expectTrue(input.posted.count == events.count, "drag posted \(input.posted.count)")
+
+        let store = ElementStore()
+        let pointArgs: JSONObject = [
+            "from": .object(["x": .number(10), "y": .number(20)]),
+            "to": .object(["x": .number(110), "y": .number(220)]),
+        ]
+        let deniedInput = RecordingInput()
+        let denied = await DragTool(
+            permissions: FakePermissions(accessibility: false),
+            store: store,
+            driver: InputDriver(poster: deniedInput)
+        ).run(args: pointArgs)
+        try expectTrue(denied.error == "permission_missing", "drag permission \(denied.error ?? "nil")")
+        try expectTrue(deniedInput.posted.isEmpty && deniedInput.warps.isEmpty, "denied drag moved input")
+
+        let toolInput = RecordingInput(location: CGPoint(x: 1, y: 2))
+        let tool = DragTool(
+            permissions: FakePermissions(),
+            store: store,
+            driver: InputDriver(poster: toolInput)
+        )
+        for args: JSONObject in [
+            [:],
+            ["from": .string("bad"), "to": .object(["x": .number(3), "y": .number(4)])],
+            ["from": .object(["x": .number(1), "y": .number(2)]), "to": .string("#99")],
+            ["from": .string("#1"), "to": .object(["x": .number(3), "y": .number(4)])],
+            ["from": .object(["x": .number(1), "y": .number(2)]), "to": .string("#1")],
+            ["from": .object(["x": .number(1), "y": .number(2)])],
+        ] {
+            let bad = await tool.run(args: args)
+            try expectTrue(!bad.ok && bad.error == "bad_message", "drag \(args) -> \(bad)")
+        }
+        try expectTrue(toolInput.posted.isEmpty && toolInput.warps.isEmpty, "bad drag posted input")
+
+        let result = await tool.run(args: pointArgs)
+        try expectTrue(result.ok, "drag tool failed: \(result.error ?? "nil")")
+        try expectTrue(toolInput.warps == [from], "tool warps \(toolInput.warps)")
+        try expectTrue(toolInput.pointerLocation == to, "tool pointer \(toolInput.pointerLocation)")
+        try expectTrue(toolInput.posted.first?.type == .mouseMoved, "tool first event")
+        try expectTrue(toolInput.posted.last?.type == .leftMouseUp, "tool last event")
+        try expectTrue(toolInput.posted.last?.location == to, "tool end \(String(describing: toolInput.posted.last?.location))")
+    }
+
+    private static func checkUserActivity() throws {
+        let filter = UserActivityFilter(syntheticMarker: InputEventFactory.syntheticMarker)
+        try expectTrue(filter.isRealUserActivity(UserActivityEvent(kind: .pointerMoved)), "real move")
+        try expectTrue(filter.isRealUserActivity(UserActivityEvent(kind: .key, sourceUserData: 1234)), "other marker")
+        try expectTrue(
+            !filter.isRealUserActivity(
+                UserActivityEvent(kind: .pointerDown, sourceUserData: InputEventFactory.syntheticMarker)
+            ),
+            "synthetic marker accepted"
+        )
+
+        var state = UserActivityState()
+        try expectTrue(!state.handle(UserActivityEvent(kind: .key), filter: filter), "event before start")
+        state.begin()
+        try expectTrue(state.isMonitoring, "monitoring")
+        try expectTrue(
+            !state.handle(
+                UserActivityEvent(kind: .key, sourceUserData: InputEventFactory.syntheticMarker),
+                filter: filter
+            ),
+            "synthetic input stopped"
+        )
+        try expectTrue(!state.hasStopped, "synthetic latched")
+        try expectTrue(state.handle(UserActivityEvent(kind: .pointerMoved), filter: filter), "real move")
+        try expectTrue(state.hasStopped, "not latched")
+        try expectTrue(!state.handle(UserActivityEvent(kind: .pointerDown), filter: filter), "second stop")
+        state.end()
+        try expectTrue(!state.isMonitoring && !state.hasStopped, "end did not reset")
+        try expectTrue(!state.handle(UserActivityEvent(kind: .key), filter: filter), "event after end")
+        state.begin()
+        try expectTrue(state.handle(UserActivityEvent(kind: .pointerDown), filter: filter), "fresh run")
+        state.end()
+
+        try expectTrue(UserActivityTranslator.kind(for: .mouseMoved) == .pointerMoved, "moved")
+        for type: NSEvent.EventType in [.leftMouseDragged, .rightMouseDragged, .otherMouseDragged] {
+            try expectTrue(UserActivityTranslator.kind(for: type) == .pointerMoved, "drag \(type)")
+        }
+        for type: NSEvent.EventType in [.leftMouseDown, .rightMouseDown, .otherMouseDown] {
+            try expectTrue(UserActivityTranslator.kind(for: type) == .pointerDown, "down \(type)")
+        }
+        try expectTrue(UserActivityTranslator.kind(for: .keyDown) == .key, "key down")
+        for type: NSEvent.EventType in [.keyUp, .flagsChanged, .scrollWheel, .leftMouseUp] {
+            try expectTrue(UserActivityTranslator.kind(for: type) == nil, "ignored \(type)")
+        }
+        if let event = NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: [],
+            timestamp: 0,
+            windowNumber: 0,
+            context: nil,
+            characters: "a",
+            charactersIgnoringModifiers: "a",
+            isARepeat: false,
+            keyCode: 0
+        ) {
+            let translated = UserActivityTranslator.translate(event)
+            try expectTrue(translated?.kind == .key, "translated key")
+            try expectTrue(translated?.sourceUserData == 0, "real source data")
+        }
+    }
+
+    private static func checkTakeoverPolicy() throws {
+        func monitors(
+            _ mode: ControlMode,
+            _ state: SessionState,
+            open: Bool,
+            tool: Bool
+        ) -> Bool {
+            TakeoverPolicy.monitorsInput(
+                controlMode: mode,
+                state: state,
+                isSessionOpen: open,
+                takeoverToolRequested: tool
+            )
+        }
+        try expectTrue(!monitors(.background, .acting, open: true, tool: false), "background acting")
+        try expectTrue(!monitors(.background, .listening, open: true, tool: true), "background listening")
+        try expectTrue(!monitors(.takeover, .acting, open: false, tool: false), "closed session")
+        try expectTrue(!monitors(.takeover, .acting, open: false, tool: true), "closed tool run")
+        try expectTrue(monitors(.takeover, .acting, open: true, tool: false), "takeover acting")
+        try expectTrue(!monitors(.takeover, .listening, open: true, tool: false), "takeover listening")
+        try expectTrue(!monitors(.takeover, .thinking, open: true, tool: false), "takeover thinking")
+        try expectTrue(!monitors(.takeover, .idle, open: true, tool: false), "takeover idle")
+        try expectTrue(monitors(.background, .acting, open: true, tool: true), "allowed drag in background")
+        try expectTrue(TakeoverPolicy.isTakeoverTool("ui.drag"), "ui.drag")
+        for name in ["ui.click", "ui.scroll", "screen.read", "drag"] {
+            try expectTrue(!TakeoverPolicy.isTakeoverTool(name), "\(name) is not takeover")
+        }
+    }
+
+    private static func checkUserActivityMonitor() async throws {
+        let events = FakeActivityEvents()
+        let monitor = UserActivityMonitor(
+            syntheticMarker: InputEventFactory.syntheticMarker,
+            events: events
+        )
+        var stops = 0
+        monitor.onUserActivity = { stops += 1 }
+
+        events.send(.key)
+        try expectTrue(stops == 0, "event before start stopped")
+
+        monitor.start()
+        try expectTrue(events.installCount == 1 && events.isInstalled, "install \(events.installCount)")
+        events.send(.pointerMoved, marker: InputEventFactory.syntheticMarker)
+        try expectTrue(stops == 0, "synthetic input stopped takeover")
+        events.send(.key)
+        try expectTrue(stops == 1, "real key did not stop: \(stops)")
+        events.send(.pointerDown)
+        try expectTrue(stops == 1, "second event stopped again: \(stops)")
+
+        monitor.stop()
+        try expectTrue(!events.isInstalled && events.removeCount == 1, "stop did not remove")
+        events.send(.key)
+        try expectTrue(stops == 1, "event after stop fired")
+
+        monitor.start()
+        try expectTrue(events.installCount == 2 && events.isInstalled, "reinstall \(events.installCount)")
+        events.send(.pointerMoved)
+        try expectTrue(stops == 2, "fresh run stop \(stops)")
+        monitor.stop()
+
+        let refusing = FakeActivityEvents(allowsInstall: false)
+        let unavailable = UserActivityMonitor(
+            syntheticMarker: InputEventFactory.syntheticMarker,
+            events: refusing
+        )
+        var refusedStops = 0
+        unavailable.onUserActivity = { refusedStops += 1 }
+        unavailable.start()
+        try expectTrue(refusing.installCount == 1 && !refusing.isInstalled, "refusing monitor installed")
+        refusing.send(.key)
+        try expectTrue(refusedStops == 0, "refusing monitor fired")
+        unavailable.stop()
+    }
+
     // MARK: Helpers
 
     private static func temporaryDirectory() -> URL {
@@ -1176,6 +1725,95 @@ private final class RecordingInput: InputPosting {
 
     func post(_ event: CGEvent) {
         posted.append(event)
+        switch event.type {
+        case .mouseMoved, .leftMouseDown, .leftMouseUp, .leftMouseDragged,
+             .rightMouseDown, .rightMouseUp, .rightMouseDragged,
+             .otherMouseDown, .otherMouseUp, .otherMouseDragged:
+            pointerLocation = event.location
+        default:
+            break
+        }
+    }
+}
+
+private actor RecordingCapturer: ScreenCapturing {
+    struct Call: Equatable, Sendable {
+        let displayID: CGDirectDisplayID
+        let region: CGRect?
+    }
+
+    private(set) var calls: [Call] = []
+    let screen: CapturedScreen
+    let error: ScreenCaptureError?
+
+    init(screen: CapturedScreen, error: ScreenCaptureError? = nil) {
+        self.screen = screen
+        self.error = error
+    }
+
+    func capture(displayID: CGDirectDisplayID, region: CGRect?) async throws -> CapturedScreen {
+        calls.append(Call(displayID: displayID, region: region))
+        if let error { throw error }
+        return screen
+    }
+}
+
+/// Records what display number the screenshot tool asked for and hands back
+/// the scripted display id. Lock-guarded because the tool calls it through a
+/// `@Sendable` closure.
+private final class DisplayIDScript: @unchecked Sendable {
+    private let lock = NSLock()
+    private var recorded: [Int?] = []
+    private let result: CGDirectDisplayID?
+
+    init(result: CGDirectDisplayID?) {
+        self.result = result
+    }
+
+    func resolve(_ number: Int?) -> CGDirectDisplayID? {
+        lock.lock()
+        recorded.append(number)
+        lock.unlock()
+        return result
+    }
+
+    var requests: [Int?] {
+        lock.lock()
+        defer { lock.unlock() }
+        return recorded
+    }
+}
+
+@MainActor
+private final class FakeActivityEvents: UserActivityEventMonitoring {
+    private let allowsInstall: Bool
+    private var handler: (@MainActor (UserActivityEvent) -> Void)?
+    private(set) var installCount = 0
+    private(set) var removeCount = 0
+
+    var isInstalled: Bool {
+        handler != nil
+    }
+
+    init(allowsInstall: Bool = true) {
+        self.allowsInstall = allowsInstall
+    }
+
+    @discardableResult
+    func install(_ handler: @escaping @MainActor (UserActivityEvent) -> Void) -> Bool {
+        installCount += 1
+        guard allowsInstall else { return false }
+        self.handler = handler
+        return true
+    }
+
+    func remove() {
+        removeCount += 1
+        handler = nil
+    }
+
+    func send(_ kind: UserActivityKind, marker: Int64 = 0) {
+        handler?(UserActivityEvent(kind: kind, sourceUserData: marker))
     }
 }
 

@@ -2,9 +2,9 @@ import Carbon
 import Foundation
 import Shared
 
-/// Registers every tool in docs/protocol.md › Tools except `ui.drag` (P2.5,
-/// takeover only). Dependencies are injectable so checks can run the handlers
-/// with fake permissions, input, overlay and screen capture.
+/// Registers every tool in docs/protocol.md › Tools. Dependencies are
+/// injectable so checks can run the handlers with fake permissions, input,
+/// overlay and screen capture.
 @MainActor
 public enum FlashTools {
     private static var screenshotStores: [ScreenshotStore] = []
@@ -52,6 +52,7 @@ public enum FlashTools {
         registry.register(TypeTool(permissions: permissions, driver: driver, secureInput: secure))
         registry.register(KeysTool(permissions: permissions, driver: driver, secureInput: secure))
         registry.register(ScrollTool(permissions: permissions, store: store, driver: driver))
+        registry.register(DragTool(permissions: permissions, store: store, driver: driver))
         registry.register(AppOpenTool(sleeper: sleeper))
         registry.register(URLOpenTool())
         registry.register(CursorPointTool(overlay: overlay))

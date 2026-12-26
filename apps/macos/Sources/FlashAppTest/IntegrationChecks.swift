@@ -898,7 +898,8 @@ enum IntegrationChecks {
         let read = await screenRead.run(args: [:])
         try expect(read.ok, "screen.read failed: \(String(describing: read.error))")
         try expect(
-            read.output?.stringValue == "#1 window \"Notes\"\n#2 button \"New Note\"",
+            read.output?.stringValue
+                == "#1 window \"Notes\" @0,0,800,600\n#2 button \"New Note\" @40,100,80,30",
             "screen text was \(String(describing: read.output))"
         )
         guard let center = store.center(for: "#2") else {

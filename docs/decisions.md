@@ -226,3 +226,27 @@ Format: **context**, **decision**, **consequences**.
   - Live-engine and provider-voice audio share Flash's echo-cancelled path and level bar (#32, #21).
   - Live barge-in tuning, live engine audio quality and provider voice behaviour need a live session and are recorded as not run.
   - No new dependencies.
+
+## D24. Takeover stops only on real user input
+
+- **Context:** P2.5 lets `ui.drag` move the real pointer. Moving the mouse or pressing a key during a takeover run must stop it with `session.stop` reason `user`, but Flash's own synthetic events look like input to a monitor, and an event tap could swallow the user's click or key.
+- **Decision:**
+  - Every synthetic `CGEvent` Flash builds carries `InputEventFactory.syntheticMarker` in `eventSourceUserData`; `UserActivityMonitor` ignores events with that marker.
+  - The monitor installs ordinary `NSEvent` global and local monitors (never an event tap) only while a session is acting in Takeover settings mode or after a takeover-only tool (`ui.drag`) was allowed for this run. Background mode never starts it.
+  - Real pointer movement, a mouse button down or a key down marks the pure `UserActivityState` stopped once and asks `AppCoordinator` to stop the session with reason `user`. Leaving acting or stopping the session removes the monitors.
+- **Consequences:**
+  - Background mode leaves the pointer and input alone, and takeover never swallows an event.
+  - Stamps are not a security boundary: another process could forge the marker, so it only filters Flash's own events.
+  - The pure filter, state machine and policy are tested; live event-monitor delivery needs a real session and is recorded as not run.
+
+## D25. Screenshots exclude Flash and follow the display mode
+
+- **Context:** #35 found `screen.shot` included Flash's own notch, cursor and drawings, and sized the image from `CGDisplayPixelsWide`, which differs from the display mode's backing pixel size on scaled modes.
+- **Decision:**
+  - The ScreenCaptureKit filter excludes every running application whose bundle id matches Flash's own (or whose process is this process), so Flash's windows never appear.
+  - `ScreenCapturePlanner` clips a region to the chosen display, converts it to display-local points, and computes the image pixels from `SCDisplay` points times the current `CGDisplayMode`'s `pixelWidth / width`. The live capture uses that plan and reports `scale` from the returned image width over the point width.
+  - The planner and application matching are pure and tested; the live capture takes one screenshot with the planned filter and configuration.
+- **Consequences:**
+  - Screenshots show only the user's apps at the mode's real pixel size.
+  - Live verification on a scaled display mode with the notch card open needs a real session and is recorded as not run.
+  - No new dependencies.
