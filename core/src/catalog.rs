@@ -245,13 +245,13 @@ fn specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "window.arrange",
-            description: "Move or resize a window: left, right, top, bottom, a corner, maximize, minimize or fullscreen. Give the app name (or omit for the frontmost app) and the layout.",
+            description: "Move or resize a window: left, right, top, bottom, centre, a corner, maximize, minimize or fullscreen. Give the app name (or omit for the frontmost app) and the layout.",
             args_schema: json!({
                 "type": "object",
                 "properties": {
                     "app": {"type": "string", "description": "App name from window_list; omit for the frontmost app."},
                     "title": {"type": "string", "description": "Part of the window title when the app has several windows."},
-                    "layout": {"type": "string", "enum": ["left", "right", "top", "bottom", "top_left", "top_right", "bottom_left", "bottom_right", "maximize", "minimize", "fullscreen"]}
+                    "layout": {"type": "string", "enum": ["left", "right", "top", "bottom", "center", "top_left", "top_right", "bottom_left", "bottom_right", "maximize", "minimize", "fullscreen"]}
                 },
                 "required": ["layout"]
             }),

@@ -6,7 +6,7 @@ import Shared
 
 /// Where `window.arrange` puts a window on its display's visible area.
 public enum WindowLayout: String, CaseIterable, Sendable {
-    case left, right, top, bottom, maximize, minimize, fullscreen
+    case left, right, top, bottom, center, maximize, minimize, fullscreen
     case topLeft = "top_left", topRight = "top_right", bottomLeft = "bottom_left", bottomRight = "bottom_right"
 
     public init?(_ raw: String) {
@@ -21,6 +21,7 @@ public enum WindowLayout: String, CaseIterable, Sendable {
         default:
             if isLeft { self = .left }
             else if isRight { self = .right }
+            else if words.contains("center") || words.contains("centre") { self = .center }
             else if !words.isDisjoint(with: ["min", "minimize", "minimise"]) { self = .minimize }
             else if words.contains("fullscreen") || (words.contains("full") && words.contains("screen")) { self = .fullscreen }
             else if words.contains("half") { self = .left }
@@ -32,7 +33,7 @@ public enum WindowLayout: String, CaseIterable, Sendable {
     /// The window frame in top-left global points for `area` (also top-left).
     public func frame(in area: CGRect) -> CGRect? {
         switch self {
-        case .minimize, .fullscreen:
+        case .minimize, .fullscreen, .center:
             return nil
         case .maximize:
             return area
@@ -66,6 +67,7 @@ public enum WindowLayout: String, CaseIterable, Sendable {
         case .topRight: "in the top-right corner"
         case .bottomLeft: "in the bottom-left corner"
         case .bottomRight: "in the bottom-right corner"
+        case .center: "centred on the screen"
         case .maximize: "across the screen"
         case .minimize: "minimized"
         case .fullscreen: "full screen"
@@ -323,10 +325,23 @@ public final class WindowArrangeTool: ToolHandling {
         running.activate(options: [.activateAllWindows])
         try? await Task.sleep(for: .milliseconds(140))
         guard let startFrame = WindowAX.frame(of: window),
-              let area = WindowAX.visibleArea(for: startFrame),
-              let wanted = layout.frame(in: area)
+              let area = WindowAX.visibleArea(for: startFrame)
         else {
             return .failure(.badMessage, message: "\(appName) has no visible window area")
+        }
+        let wanted: CGRect
+        if layout == .center {
+            let size = startFrame.size
+            wanted = CGRect(
+                x: area.midX - size.width / 2,
+                y: area.midY - size.height / 2,
+                width: size.width,
+                height: size.height
+            )
+        } else if let frame = layout.frame(in: area) {
+            wanted = frame
+        } else {
+            return .badArguments("layout is not supported")
         }
         // Set size and origin; some apps accept only an edge against the
         // screen or keep a minimum size, so verify the frame they produce.
