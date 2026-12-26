@@ -59,6 +59,7 @@ func registerAllChecks(in registry: CheckRegistry) {
     OnboardingChecks.register(in: registry)
     IntegrationChecks.register(in: registry)
     UpdaterChecks.register(in: registry)
+    AccessibilityChecks.register(in: registry)
 }
 
 @MainActor
