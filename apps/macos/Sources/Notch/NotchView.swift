@@ -321,7 +321,8 @@ public struct NotchView: View {
             }
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(plan.indicator?.accessibilityLabel ?? "Flash is asking")
+        .accessibilityLabel(plan.indicator?.accessibilityLabel ?? NotchAccessibility.confirmBandLabel)
+        .accessibilityAddTraits(.updatesFrequently)
     }
 
     @ViewBuilder
@@ -398,6 +399,9 @@ public struct NotchView: View {
                     .lineLimit(3)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityLabel(
+                        NotchAccessibility.titleLabel(title, placeholder: request.isEmpty)
+                    )
                 if showsStop {
                     stopButton
                 }
@@ -427,7 +431,8 @@ public struct NotchView: View {
         .buttonBorderShape(.circle)
         .controlSize(.small)
         .help("Stop (Esc Esc)")
-        .accessibilityLabel("Stop")
+        .accessibilityLabel(NotchAccessibility.stopLabel)
+        .accessibilityHint(NotchAccessibility.stopHint)
     }
 
     @ViewBuilder
@@ -446,6 +451,7 @@ public struct NotchView: View {
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityLabel(NotchAccessibility.answerLabel(answer))
             }
         case .confirm:
             if case .confirm(let confirm) = presentation {
@@ -468,6 +474,8 @@ public struct NotchView: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel(NotchAccessibility.stepsLabel)
         }
     }
 
@@ -628,13 +636,16 @@ private struct StepRow: View {
                 .font(.callout)
                 .fontWeight(.semibold)
                 .frame(width: Tokens.Spacing.l)
-                .accessibilityLabel(statusLabel)
+                .accessibilityHidden(true)
             Text(step.label)
                 .font(.callout)
                 .fontWeight(step.status == .running ? .medium : .regular)
                 .foregroundStyle(step.status == .running ? .primary : secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(step.label)
+        .accessibilityValue(NotchAccessibility.stepStatusLabel(step.status))
         .animation(.easeInOut(duration: Tokens.Notch.crossFade), value: step.status)
     }
 
@@ -650,17 +661,6 @@ private struct StepRow: View {
         case .failed:
             Image(systemName: "xmark")
                 .foregroundStyle(.red)
-        }
-    }
-
-    private var statusLabel: String {
-        switch step.status {
-        case .running:
-            return "Running"
-        case .done:
-            return "Done"
-        case .failed:
-            return "Failed"
         }
     }
 }
