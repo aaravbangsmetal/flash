@@ -627,6 +627,13 @@ public final class AppCoordinator {
         FlashTools.cleanUpTemporaryFiles()
     }
 
+    private func cursorTarget(for name: String, args: JSONObject) -> ScreenTarget? {
+        guard name.hasPrefix("ui.") else { return nil }
+        if let target = TargetParser.parse(args["target"]) { return target }
+        if name == "ui.drag" { return TargetParser.parse(args["from"]) }
+        return nil
+    }
+
     private func requestSettings(_ section: SettingsSection) {
         settingsGeneration += 1
         settingsRequest = SettingsRequest(section: section, generation: settingsGeneration)
@@ -721,6 +728,13 @@ public final class AppCoordinator {
             }
             Task { [weak self] in
                 guard let self else { return }
+                // Move Flash's cursor to the target before a UI action so the
+                // user can see what is about to happen.
+                if let target = self.cursorTarget(for: name, args: args) {
+                    self.overlay.point(at: target, label: nil)
+                    try? await Task.sleep(for: .milliseconds(240))
+                    guard self.state != .idle else { return }
+                }
                 let started = ContinuousClock.now
                 let result = await self.tools.run(name: name, args: args)
                 let ms = FlashLog.milliseconds(since: started)

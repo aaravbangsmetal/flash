@@ -159,9 +159,12 @@ public final class SystemPermissionService: PermissionService {
                 trusted: AXIsProcessTrusted(),
                 prompted: prompted.contains(PermissionKind.accessibility.rawValue)
             ),
+            // CGPreflight cannot tell "never asked" from "denied"; always offer
+            // Allow so the ScreenCaptureKit request can register Flash in the
+            // System Settings list.
             screenRecording: PermissionState(
                 trusted: CGPreflightScreenCaptureAccess(),
-                prompted: prompted.contains(PermissionKind.screenRecording.rawValue)
+                prompted: false
             ),
             microphone: PermissionState(avStatus: AVCaptureDevice.authorizationStatus(for: .audio)),
             speechRecognition: PermissionState(

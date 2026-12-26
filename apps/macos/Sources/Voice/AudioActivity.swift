@@ -81,7 +81,7 @@ public struct BargeInDetector: Sendable {
     /// 0.03 RMS sits above typical echo-cancelled residual and below speech;
     /// two 20 ms frames keep the detector well inside the 150 ms budget.
     public init(
-        threshold: Float = 0.03,
+        threshold: Float = 0.06,
         requiredFrames: Int = 2,
         frameDuration: TimeInterval = 0.02
     ) {

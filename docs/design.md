@@ -22,16 +22,15 @@ It behaves like a live system surface: one black shape that always grows out of 
 | Mode | When | Shape and content |
 |---|---|---|
 | Closed | `idle` | Exactly the hardware notch, measured at run time, so nothing shows. The pill hides. |
-| Compact | `listening`, `thinking`, `acting` or `speaking` with no text to show | Widens sideways by `notch.sideWidth` on each side, at the notch's own height, like a live status. A state indicator sits on the left shoulder; the level bars (listening, speaking) or a progress indicator (thinking, working) sit on the right. |
-| Expanded | Your words while you speak, the request, steps, an answer, or a question | Drops below the notch into a card `notch.cardWidth` wide whose height is measured from its content, up to `notch.cardMaxHeight`. The band beside the notch keeps the indicator and bars in the same place; once steps show, the running step carries the activity instead of the band. On the pill, the band spans the card so the indicator lines up with the text. |
+| Compact | `listening`, `thinking`, `acting` or `speaking` | Widens sideways by `notch.sideWidth` on each side, at the notch's own height, like a live status. A state indicator sits on the left shoulder; the level bars (listening, speaking) or a progress indicator (thinking, working) sit on the right. |
 
-It drops below the notch only when there is text to show. The rule is a pure function (`NotchSurfacePlan`) and is tested.
+The live notch is compact only: it shows state and voice motion, never request text, steps, answers or questions. Text goes on screen only when the user asks for it. The surface plan stays pure (`NotchSurfacePlan`) and is tested.
 
 **Card content.** The request is the card's title (`.headline`, white). Below it, one section cross-fades in place: nothing more while you speak or Flash thinks, the steps while it works, the answer (`.body`) while it speaks, or the question with Deny (Esc) and Allow (⌘↩). Steps show a live activity indicator (`progress.indicator` with the system's variable-colour effect) while they run, then resolve calmly to a check in secondary text; only a failure uses colour. The palette is pure black with white and secondary text. Text uses system text styles only.
 
 **Hierarchy.** The route (which brain is answering) is no longer shown: it's a setting, not part of the task, and it competed with the request. Stop stays as one small icon-only bordered button (`stop.fill`, circle) next to the title. Esc Esc stops from the keyboard, but the pointer and VoiceOver need a visible way to stop, so it earns its place.
 
-**Confirmations.** A question appears at the target, next to Flash's cursor; the notch card asks only when there's no target or it's off screen. It's always full size.
+**Confirmations.** A question appears at the target or next to Flash's cursor; the notch never asks. It's always full size.
 
 - **Geometry comes from the screen.** The notch's width and height are read from `NSScreen.auxiliaryTopLeftArea`, `auxiliaryTopRightArea` and `safeAreaInsets`. They are never hardcoded per Mac model.
 - **Shape:** the top edge joins the screen edge. Each top corner is a concave shoulder that leaves the menu bar edge tangentially and turns straight down into the body. Every radius is a function of the shape's size relative to the closed notch: the shoulder grows by `notch.shoulderGrowth` per point the shape widens on each side, up to `notch.shoulderRadiusMax`, and the continuous bottom corners grow from `notch.closedCornerRadius` by `notch.cornerGrowth` per point the shape drops, up to `notch.cornerRadiusMax`. Closed, the shoulder is 0, so the shape is exactly the hardware notch. Because the radii come from the size, size and corners always animate together.

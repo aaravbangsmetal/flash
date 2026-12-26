@@ -988,9 +988,6 @@ public final class VoiceController: NSObject, InterruptibleVoiceIO, SpeechRoutin
         let startTime = audioTime - Double(levels.count) * frameDuration
         for (index, level) in levels.enumerated() {
             let time = startTime + Double(index + 1) * frameDuration
-            // A live engine's provider VAD owns turn detection and barge-in;
-            // the local detector would also hear its own echo.
-            if case .live = mode { continue }
             if bargeIn.process(
                 level: level,
                 isSpeaking: speechActive,
@@ -998,6 +995,9 @@ public final class VoiceController: NSObject, InterruptibleVoiceIO, SpeechRoutin
             ) {
                 handleBargeIn()
             }
+            // A live engine's provider VAD owns turn detection; local barge-in
+            // above already stopped the speaker and told the core to cancel.
+            if case .live = mode { continue }
             // Cloud transcription pauses outside its own silence detector and
             // while a request is in flight.
             if mode == .cloud, cloudTranscribing { continue }

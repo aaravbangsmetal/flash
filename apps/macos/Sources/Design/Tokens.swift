@@ -90,9 +90,9 @@ public enum Tokens {
     public enum Cursor {
         /// Fallback pointer height when the system arrow's size is unknown.
         /// Slightly under the system pointer so Flash's cursor reads as its own.
-        public static let size: CGFloat = 18
+        public static let size: CGFloat = 16
         /// Flash's cursor relative to the system arrow's height.
-        public static let systemScale: CGFloat = 0.85
+        public static let systemScale: CGFloat = 0.72
         /// Soft drop shadow under the pointer so it lifts off light content.
         public static let shadowRadius: CGFloat = 3
         public static let shadowOffset: CGFloat = 1
@@ -117,7 +117,7 @@ public enum Tokens {
         public static let outline: CGFloat = 1.5
         /// White border drawn outside the pointer's dark fill, so it reads on
         /// dark content. The fill's tip stays exactly on the hotspot.
-        public static let border: CGFloat = 1.75
+        public static let border: CGFloat = 1.5
         /// How far the pointer's fill is lifted from pure black toward white:
         /// near-black, so the border and shadow read as one object.
         public static let fillLift: Double = 0.1
@@ -126,10 +126,10 @@ public enum Tokens {
         /// Faint dark fill inside the click ripple ring.
         public static let rippleFillOpacity: Double = 0.12
         /// Ring diameter at the end of a click ripple.
-        public static let rippleSize: CGFloat = 40
+        public static let rippleSize: CGFloat = 28
         /// Ring line width for a click ripple; it gets the pointer's white
         /// border on both sides.
-        public static let rippleStroke: CGFloat = 2
+        public static let rippleStroke: CGFloat = 1.5
         /// How long a click ripple lasts.
         public static let rippleDuration: TimeInterval = 0.4
         /// Cursor size setting multipliers (`SettingsKeys.cursorSize`).
