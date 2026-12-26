@@ -18,10 +18,23 @@ struct FlashApp: App {
     var body: some Scene {
         MenuBarExtra {
             Text("Flash \(coordinator.coreVersion)")
+                .accessibilityLabel("Flash version \(coordinator.coreVersion)")
             Divider()
             Button("Start Session") {
                 coordinator.startSession()
             }
+            .disabled(coordinator.isSessionOpen)
+            // The shortcut needs two hands on the keys; the menu bar gives
+            // keyboard and voice-only users Start, Mute and Stop.
+            Button(coordinator.isMuted ? "Unmute Microphone" : "Mute Microphone") {
+                coordinator.toggleMute()
+            }
+            .disabled(!coordinator.isSessionOpen)
+            Button("Stop Session") {
+                coordinator.stopSession(.menu)
+            }
+            .disabled(!coordinator.isSessionOpen)
+            Divider()
             SettingsLink {
                 Text("Settings…")
             }
