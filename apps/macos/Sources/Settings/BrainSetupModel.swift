@@ -7,7 +7,7 @@ import Shared
 public enum BrainKindLabels {
     public static func title(for kind: BrainKind) -> String {
         switch kind {
-        case .openaiCompatible: "OpenAI-compatible"
+        case .openaiCompatible: "OpenAI API (compatible)"
         case .anthropic: "Anthropic API"
         case .gemini: "Gemini API"
         case .codex: "Codex (ChatGPT plan)"
@@ -21,20 +21,18 @@ public enum BrainKindLabels {
 
     public static func note(for kind: BrainKind) -> String? {
         switch kind {
-        case .openaiCompatible, .anthropic:
+        case .openaiCompatible, .anthropic, .gemini:
             nil
-        case .gemini:
-            "Gemini API support arrives in a later phase."
         case .codex:
             "Uses your installed codex CLI and its sign-in. No key is stored."
         case .openaiRealtime:
-            "A live engine; arrives in a later phase."
+            "A live voice engine. Pick a model whose name includes realtime."
         case .geminiLive:
-            "A live engine; arrives in a later phase."
+            "A live voice engine. Pick a Live model."
         case .bedrock, .vertex:
-            "Cloud credentials arrive in a later phase."
+            "Uses your AWS or Google Cloud credentials through the core."
         case .azureOpenAI:
-            "Endpoint and API version fields arrive in a later phase."
+            "Uses an Azure OpenAI endpoint, API version and key."
         }
     }
 }

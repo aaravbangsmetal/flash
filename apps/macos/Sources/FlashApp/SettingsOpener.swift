@@ -8,44 +8,20 @@ import SwiftUI
 @MainActor
 private func presentSettings(_ open: @escaping @MainActor () -> Void) {
     let app = NSApplication.shared
-    let wasAccessory = app.activationPolicy() != .regular
-    // A menu-bar-only app cannot become the active app with a key window.
-    // Temporarily act as a regular app while showing Settings, then return to
-    // the menu-bar-only policy once the window is up.
-    if wasAccessory {
+    if app.activationPolicy() != .regular {
         _ = app.setActivationPolicy(.regular)
     }
     app.activate()
     open()
     Task { @MainActor in
         // SwiftUI creates or orders the Settings window asynchronously.
-        try? await Task.sleep(for: .milliseconds(200))
+        try? await Task.sleep(for: .milliseconds(150))
+        app.activate()
         for window in app.windows
         where window.identifier?.rawValue == SettingsWindowAccessor.identifier {
             window.orderFrontRegardless()
             window.makeKey()
         }
-        if wasAccessory {
-            _ = app.setActivationPolicy(.accessory)
-        }
-        app.activate()
-    }
-}
-
-/// Tags SwiftUI's Settings window so `presentSettings` can raise it over the
-/// app that was in front when the menu item was clicked.
-@MainActor
-struct SettingsWindowAccessor: NSViewRepresentable {
-    static let identifier = "flash.settings"
-
-    func makeNSView(context: Context) -> NSView {
-        let view = NSView()
-        DispatchQueue.main.async { view.window?.identifier = NSUserInterfaceItemIdentifier(Self.identifier) }
-        return view
-    }
-
-    func updateNSView(_ nsView: NSView, context: Context) {
-        DispatchQueue.main.async { nsView.window?.identifier = NSUserInterfaceItemIdentifier(Self.identifier) }
     }
 }
 
@@ -79,4 +55,41 @@ struct SettingsOpener: View {
                 presentSettings { openSettings() }
             }
     }
+}
+
+/// Tags SwiftUI's Settings window so `presentSettings` can raise it over the
+/// app that was in front when the menu item was clicked. While Settings is
+/// open the app acts as a regular app so its window can be key and front; it
+/// returns to the menu-bar-only policy when the window closes.
+@MainActor
+struct SettingsWindowAccessor: NSViewRepresentable {
+    static let identifier = "flash.settings"
+
+    final class Probe: NSView {
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            guard let window else { return }
+            window.identifier = NSUserInterfaceItemIdentifier(SettingsWindowAccessor.identifier)
+            if NSApplication.shared.activationPolicy() != .regular {
+                _ = NSApplication.shared.setActivationPolicy(.regular)
+            }
+            NSApplication.shared.activate()
+            window.makeKeyAndOrderFront(nil)
+            NotificationCenter.default.addObserver(
+                forName: NSWindow.willCloseNotification,
+                object: window,
+                queue: .main
+            ) { _ in
+                Task { @MainActor in
+                    _ = NSApplication.shared.setActivationPolicy(.accessory)
+                }
+            }
+        }
+    }
+
+    func makeNSView(context: Context) -> NSView {
+        Probe()
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {}
 }

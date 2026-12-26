@@ -97,6 +97,7 @@ pub async fn fetch_models_with(
     config: &BrainConfig,
     transport: &dyn Transport,
 ) -> Result<Vec<String>, EngineError> {
+    let requested = config.kind;
     let listable = listable(config)?;
     let config = &listable;
     match config.kind {
@@ -143,6 +144,19 @@ pub async fn fetch_models_with(
                 cursor = Some(next);
             }
             _ => break,
+        }
+    }
+    // OpenAI's /v1/models lists chat, image, audio and realtime models alike.
+    // The Realtime route can only open a realtime model, so keep those when
+    // the provider reported any.
+    if requested == BrainKind::OpenaiRealtime {
+        let realtime: Vec<String> = ids
+            .iter()
+            .filter(|id| id.to_ascii_lowercase().contains("realtime"))
+            .cloned()
+            .collect();
+        if !realtime.is_empty() {
+            return Ok(realtime);
         }
     }
     Ok(ids)
@@ -300,6 +314,19 @@ mod tests {
             requests[0].header("Authorization"),
             Some("Bearer sk-secret")
         );
+    }
+
+    #[tokio::test]
+    async fn realtime_models_keep_only_realtime_models() {
+        let body = r#"{"data":[{"id":"gpt-4o"},{"id":"gpt-realtime"},{"id":"gpt-4o-realtime-preview"}]}"#;
+        let transport = FakeTransport::new(vec![(200, body.into())]);
+        let ids = fetch_models_with(
+            &config(BrainKind::OpenaiRealtime, "https://provider.test/v1"),
+            &transport,
+        )
+        .await
+        .expect("models");
+        assert_eq!(ids, vec!["gpt-realtime", "gpt-4o-realtime-preview"]);
     }
 
     #[tokio::test]
