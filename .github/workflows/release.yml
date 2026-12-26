@@ -10,7 +10,7 @@ on:
     types: [published]
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: release-${{ github.ref }}
@@ -21,6 +21,8 @@ jobs:
     if: github.event_name == 'push'
     runs-on: macos-26
     timeout-minutes: 60
+    permissions:
+      contents: write
     env:
       HAS_SIGNING: ${{ secrets.DEVELOPER_ID_P12 != '' }}
     steps:
@@ -31,9 +33,11 @@ jobs:
 
       - name: Version
         id: version
+        env:
+          TAG: ${{ github.ref_name }}
         run: |
           set -eu
-          tag=${GITHUB_REF_NAME}
+          tag=${TAG}
           version=${tag#v}
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
@@ -64,6 +68,9 @@ jobs:
           echo "FLASH_SIGN_IDENTITY=$identity" >> "$GITHUB_ENV"
 
       - name: Release notes
+        env:
+          PREVIOUS: ${{ steps.version.outputs.previous }}
+          TAG: ${{ steps.version.outputs.tag }}
         run: |
           set -eu
           {
@@ -72,7 +79,7 @@ jobs:
               echo "> This build is not signed or notarised. The first time, right-click Flash.app and choose Open."
               echo
             fi
-            scripts/release-notes "${{ steps.version.outputs.previous }}" "${{ steps.version.outputs.tag }}"
+            scripts/release-notes "$PREVIOUS" "$TAG"
           } > "$RUNNER_TEMP/notes.md"
 
       # scripts/package builds an arm64 Flash.app into dist/ (D20), signs it
@@ -88,26 +95,32 @@ jobs:
           SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
           SPARKLE_PUBLIC_ED_KEY: ${{ vars.SPARKLE_PUBLIC_ED_KEY }}
           FLASH_RELEASE_NOTES: ${{ runner.temp }}/notes.md
+          TAG: ${{ steps.version.outputs.tag }}
+          VERSION: ${{ steps.version.outputs.version }}
+          BUILD: ${{ github.run_number }}
         run: |
           set -eu
           export FLASH_REPOSITORY="$GITHUB_REPOSITORY"
-          export FLASH_DOWNLOAD_URL_BASE="https://github.com/${GITHUB_REPOSITORY}/releases/download/${{ steps.version.outputs.tag }}/"
+          export FLASH_DOWNLOAD_URL_BASE="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/"
           if [ "$HAS_SIGNING" = "true" ] && [ -n "${SPARKLE_PUBLIC_ED_KEY:-}" ] && [ -n "${SPARKLE_ED_PRIVATE_KEY:-}" ]; then
             export FLASH_FEED_URL="https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/appcast/appcast.xml"
             export FLASH_PUBLIC_ED_KEY="$SPARKLE_PUBLIC_ED_KEY"
           fi
-          scripts/package "${{ steps.version.outputs.version }}" "${{ github.run_number }}"
+          scripts/package "$VERSION" "$BUILD"
 
       - name: Draft the release
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+          VERSION: ${{ steps.version.outputs.version }}
+          PRERELEASE: ${{ steps.version.outputs.prerelease }}
         run: |
           set -eu
-          tag="${{ steps.version.outputs.tag }}"
-          version="${{ steps.version.outputs.version }}"
+          tag="$TAG"
+          version="$VERSION"
           name="Flash-${version}.zip"
           prerelease=""
-          [ "${{ steps.version.outputs.prerelease }}" = "true" ] && prerelease="--prerelease"
+          [ "$PRERELEASE" = "true" ] && prerelease="--prerelease"
           gh release create "$tag" \
             --draft $prerelease \
             --title "Flash ${version}" \
@@ -122,6 +135,8 @@ jobs:
     if: github.event_name == 'release'
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -131,9 +146,10 @@ jobs:
       - name: Publish appcast feed
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
         run: |
           set -eu
-          tag="${{ github.event.release.tag_name }}"
+          tag="$TAG"
           mkdir -p "$RUNNER_TEMP/feed"
           gh release download "$tag" --pattern appcast.xml --dir "$RUNNER_TEMP/feed"
           if git fetch -q origin appcast; then

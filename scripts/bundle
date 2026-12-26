@@ -28,6 +28,30 @@ if [ ! -x "$executable" ]; then
   exit 1
 fi
 
+# Auto-update downloads executable code: the feed must be HTTPS and a public
+# EdDSA key (32 bytes, 44 base64 characters) must come with it.
+case "${FLASH_FEED_URL:-}" in
+  "") ;;
+  https://*) ;;
+  *)
+    echo "bundle: FLASH_FEED_URL must start with https://" >&2
+    exit 1
+    ;;
+esac
+if [ -n "${FLASH_FEED_URL:-}" ] && [ -z "${FLASH_PUBLIC_ED_KEY:-}" ]; then
+  echo "bundle: FLASH_FEED_URL requires FLASH_PUBLIC_ED_KEY" >&2
+  exit 1
+fi
+if [ -n "${FLASH_PUBLIC_ED_KEY:-}" ]; then
+  case "${#FLASH_PUBLIC_ED_KEY}" in
+    44) ;;
+    *)
+      echo "bundle: FLASH_PUBLIC_ED_KEY must be a base64 Ed25519 public key" >&2
+      exit 1
+      ;;
+  esac
+fi
+
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$app/Contents/Frameworks"
 cp "$executable" "$app/Contents/MacOS/Flash"
