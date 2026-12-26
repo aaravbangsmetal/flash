@@ -1,6 +1,17 @@
 import AppKit
 import Foundation
 
+/// The app identity `screen.read` writes in its first line.
+public struct ScreenAppInfo: Equatable, Sendable {
+    public let name: String
+    public let bundleID: String
+
+    public init(name: String, bundleID: String) {
+        self.name = name
+        self.bundleID = bundleID
+    }
+}
+
 /// Finds a running app's process for `screen.read`. Only running apps can be
 /// read through Accessibility; names are matched against what the system
 /// reports, never a built-in list.
@@ -17,6 +28,20 @@ public enum SystemAppLookup {
             return nil
         }
         return NSWorkspace.shared.frontmostApplication?.processIdentifier
+    }
+
+    /// The localized name and bundle id the system reports for a process, or
+    /// nil when either is missing so `screen.read` omits the header.
+    public static func info(forPID pid: Int32) -> ScreenAppInfo? {
+        guard let app = NSRunningApplication(processIdentifier: pid),
+              let bundleID = app.bundleIdentifier,
+              !bundleID.isEmpty
+        else { return nil }
+        let name = app.localizedName
+            ?? app.bundleURL?.deletingPathExtension().lastPathComponent
+            ?? ""
+        guard !name.isEmpty else { return nil }
+        return ScreenAppInfo(name: name, bundleID: bundleID)
     }
 
     static func matches(_ app: NSRunningApplication, name: String, bare: String) -> Bool {

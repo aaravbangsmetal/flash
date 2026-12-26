@@ -1,8 +1,9 @@
 import Foundation
 import Shared
 
-/// `screen.read`: compact text of the front window (or a named running app)
-/// with `#N` references kept in the store for later actions.
+/// `screen.read`: the app header, then compact text of the front window (or a
+/// named running app) with `#N` references and element frames kept consistent
+/// with the store used by later actions.
 @MainActor
 public final class ScreenReadTool: ToolHandling {
     public let name = "screen.read"
@@ -10,6 +11,7 @@ public final class ScreenReadTool: ToolHandling {
     private let store: ElementStore
     private let reader: any AXTreeReading
     private let appPID: @MainActor (String?) -> Int32?
+    private let appInfo: @MainActor (Int32) -> ScreenAppInfo?
     private let sleeper: ToolSleeper
 
     public init(
@@ -17,12 +19,16 @@ public final class ScreenReadTool: ToolHandling {
         store: ElementStore,
         reader: any AXTreeReading = LiveAXTreeReader(),
         appPID: @escaping @MainActor (String?) -> Int32? = { SystemAppLookup.pid(forApp: $0) },
+        appInfo: @escaping @MainActor (Int32) -> ScreenAppInfo? = {
+            SystemAppLookup.info(forPID: $0)
+        },
         sleeper: ToolSleeper = .live
     ) {
         self.permissions = permissions
         self.store = store
         self.reader = reader
         self.appPID = appPID
+        self.appInfo = appInfo
         self.sleeper = sleeper
     }
 
@@ -84,7 +90,14 @@ public final class ScreenReadTool: ToolHandling {
             }
         }
         store.replace(references, centers: centers)
-        return ToolResult(ok: true, output: .string(compacted.text))
+        var lines: [String] = []
+        if let app = appInfo(pid), let header = ScreenReadHeader.line(name: app.name, bundleID: app.bundleID) {
+            lines.append(header)
+        }
+        if !compacted.text.isEmpty {
+            lines.append(compacted.text)
+        }
+        return ToolResult(ok: true, output: .string(lines.joined(separator: "\n")))
     }
 
     private func collectCenters(_ node: AXNode, into frames: inout [Int: CGPoint]) {
