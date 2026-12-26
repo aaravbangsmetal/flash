@@ -113,7 +113,7 @@ public struct ToolSleeper: Sendable {
 
 /// Bounds that keep one tool call cheap and finite.
 public enum ToolLimits {
-    public static let defaultScreenDepth = 8
+    public static let defaultScreenDepth = 10
     public static let maxScreenDepth = 16
     /// References kept from one `screen.read`.
     public static let maxScreenNodes = 250
