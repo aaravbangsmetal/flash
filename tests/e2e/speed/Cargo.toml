@@ -1,0 +1,13 @@
+[package]
+name = "flash-speed"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "Repeatable speed harness for the Flash core: fixture tuples, instant matcher, streaming parse and a live-provider run."
+
+[workspace]
+
+[dependencies]
+flash-core = { path = "../../../core" }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+serde_json = "1"

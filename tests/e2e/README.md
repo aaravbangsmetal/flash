@@ -216,3 +216,12 @@ hello" in one session, against the core's `runbook` script
 `ui.set_value` are fakes. It checks each turn's event order, the arguments,
 the typed text, where the cursor lands, and that the session ends idle.
 Run these before the live run so a failure there can't be blamed on the Mac.
+
+## Speed harness
+
+`scripts/speed` is the repeatable P2.7 speed run: fixture and local timings for
+every route (session start → first `tool.call` → done, instant matcher,
+streaming parse), plus `scripts/speed live <route>` for one real-provider row.
+It links the core directly and never launches the app, opens the mic or posts
+input. See [speed/README.md](speed/README.md) and the measured results in
+[docs/evidence.md](../../docs/evidence.md#p27-speed-run).
