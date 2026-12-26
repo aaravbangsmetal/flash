@@ -11,6 +11,8 @@ let coreLibraryDirectory = ProcessInfo.processInfo.environment["FLASH_CORE_LIB_D
 
 let package = Package(
     name: "Flash",
+    // Releases are arm64-only (D20). SwiftPM takes the host slice; scripts/package
+    // picks arm64 explicitly with `swift build --arch arm64` and checks lipo.
     platforms: [.macOS("26.0")],
     products: [
         .executable(name: "FlashApp", targets: ["FlashApp"]),
