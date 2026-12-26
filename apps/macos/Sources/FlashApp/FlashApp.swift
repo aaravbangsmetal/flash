@@ -14,7 +14,6 @@ struct FlashApp: App {
 
     init() {
         Updater.shared.start()
-        ScreenStreamKeeper.shared.start()
     }
 
     var body: some Scene {

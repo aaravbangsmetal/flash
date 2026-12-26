@@ -195,6 +195,7 @@ public final class AppCoordinator {
     }
 
     public func startSession() {
+        ScreenStreamKeeper.shared.start()
         revealTask?.cancel()
         revealTask = nil
         clearTurn()
@@ -248,6 +249,7 @@ public final class AppCoordinator {
         typedInput?.stop()
         isTypingToFlash = false
         deferredListening = false
+        ScreenStreamKeeper.shared.stop()
         voice.stop()
         voice.interrupt()
         endOfSession()
@@ -306,8 +308,6 @@ public final class AppCoordinator {
                             await permissions.request(.screenRecording)
                             ScreenStreamKeeper.shared.start()
                         }
-                    } else {
-                        ScreenStreamKeeper.shared.start()
                     }
                 }
                 return
@@ -693,6 +693,7 @@ public final class AppCoordinator {
             sessionKeys.sessionDidStop()
             typedInput?.stop()
             isTypingToFlash = false
+            ScreenStreamKeeper.shared.stop()
             voice.stop()
             voice.interrupt()
             endOfSession()
