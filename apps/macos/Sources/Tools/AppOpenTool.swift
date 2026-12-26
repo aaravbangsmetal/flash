@@ -38,6 +38,16 @@ public final class AppOpenTool: ToolHandling {
             return nil
         }
         self.launch = launch ?? { url in
+            // An app that is already open is brought to the front rather than
+            // opened again; this keeps a running browser's existing windows.
+            let target = url.standardizedFileURL
+            if let running = NSWorkspace.shared.runningApplications.first(where: { app in
+                app.bundleURL?.standardizedFileURL == target
+                    || app.bundleURL?.resolvingSymlinksInPath().standardizedFileURL == target.resolvingSymlinksInPath().standardizedFileURL
+            }) {
+                running.activate(options: [.activateAllWindows])
+                return running.processIdentifier
+            }
             let configuration = NSWorkspace.OpenConfiguration()
             configuration.activates = true
             let app = try await NSWorkspace.shared.openApplication(at: url, configuration: configuration)

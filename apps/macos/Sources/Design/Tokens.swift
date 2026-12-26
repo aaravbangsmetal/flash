@@ -92,7 +92,7 @@ public enum Tokens {
         /// Slightly under the system pointer so Flash's cursor reads as its own.
         public static let size: CGFloat = 12
         /// Flash's cursor relative to the system arrow's height.
-        public static let systemScale: CGFloat = 0.62
+        public static let systemScale: CGFloat = 0.52
         /// Soft drop shadow under the pointer so it lifts off light content.
         public static let shadowRadius: CGFloat = 2
         public static let shadowOffset: CGFloat = 0.5
@@ -100,16 +100,16 @@ public enum Tokens {
         /// Gap to the label capsule: one 8-pt grid step.
         public static let labelGap: CGFloat = 8
         /// Shortest flight: the design's 250 ms floor.
-        public static let flightMin: TimeInterval = 0.12
+        public static let flightMin: TimeInterval = 0.08
         /// Longest flight: the design's 400 ms ceiling.
-        public static let flightMax: TimeInterval = 0.22
+        public static let flightMax: TimeInterval = 0.16
         /// Distance at which a flight reaches `flightMax`; shorter hops take
         /// proportionally less time.
         public static let flightDistance: CGFloat = 600
         /// Gentle sideways bow as a fraction of the flight distance.
-        public static let flightBow: CGFloat = 0.06
+        public static let flightBow: CGFloat = 0.02
         /// Cap on the bow in points so long flights stay close to a line.
-        public static let flightBowMax: CGFloat = 24
+        public static let flightBowMax: CGFloat = 10
         /// Fade used instead of flight when Reduce Motion is on.
         public static let fadeDuration: TimeInterval = 0.20
         /// Hairline around glass surfaces under Increase Contrast and Reduce
@@ -120,7 +120,7 @@ public enum Tokens {
         public static let border: CGFloat = 1.5
         /// How far the pointer's fill is lifted from pure black toward white:
         /// near-black, so the border and shadow read as one object.
-        public static let fillLift: Double = 0.1
+        public static let fillLift: Double = 0.02
         /// White hairline around the dark label capsule.
         public static let labelHairline: CGFloat = 1
         /// Faint dark fill inside the click ripple ring.

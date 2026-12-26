@@ -178,5 +178,7 @@ public enum ProtocolTool {
         "draw.edit",
         "draw.erase",
         "wait",
+        "window.list",
+        "window.arrange",
     ]
 }

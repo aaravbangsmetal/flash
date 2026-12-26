@@ -222,21 +222,41 @@ impl LiveProtocol for OpenAiProtocol {
     }
 
     fn tool_results(&mut self, outcomes: &[ToolOutcome]) -> Vec<Value> {
-        let mut messages: Vec<Value> = outcomes
-            .iter()
-            .map(|outcome| {
-                let output =
-                    tool_result_content(outcome.ok, &outcome.output, outcome.error.as_deref());
-                json!({
+        let mut messages: Vec<Value> = Vec::new();
+        for outcome in outcomes {
+            // A screen.shot result carries an image. Realtime takes the pixels
+            // as a user message with input_image; the tool output text stays
+            // clean of the base64 payload.
+            if let Some(shot) = outcome.output.get(prompt::SCREENSHOT_KEY)
+                && let (Some(media), Some(data)) = (
+                    shot.get("media_type").and_then(Value::as_str),
+                    shot.get("data").and_then(Value::as_str),
+                )
+                && media.starts_with("image/")
+                && !data.is_empty()
+            {
+                messages.push(json!({
                     "type": "conversation.item.create",
                     "item": {
-                        "type": "function_call_output",
-                        "call_id": outcome.id,
-                        "output": output
+                        "type": "message",
+                        "role": "user",
+                        "content": [
+                            {"type": "input_text", "text": "Screenshot of the screen after the tool call:"},
+                            {"type": "input_image", "image_url": format!("data:{media};base64,{data}")}
+                        ]
                     }
-                })
-            })
-            .collect();
+                }));
+            }
+            let output = tool_result_content(outcome.ok, &outcome.output, outcome.error.as_deref());
+            messages.push(json!({
+                "type": "conversation.item.create",
+                "item": {
+                    "type": "function_call_output",
+                    "call_id": outcome.id,
+                    "output": output
+                }
+            }));
+        }
         messages.push(json!({"type": "response.create"}));
         messages
     }

@@ -237,6 +237,28 @@ fn specs() -> Vec<ToolSpec> {
             instant: Vec::new(),
         },
         ToolSpec {
+            name: "window.list",
+            description: "List the open apps and windows with titles, frames and state. Call this first when the user mentions a window, app, browser or current screen.",
+            args_schema: json!({"type": "object", "properties": {}}),
+            safety: SafetyCategory::Read,
+            instant: Vec::new(),
+        },
+        ToolSpec {
+            name: "window.arrange",
+            description: "Move or resize a window: left, right, top, bottom, a corner, maximize, minimize or fullscreen. Give the app name (or omit for the frontmost app) and the layout.",
+            args_schema: json!({
+                "type": "object",
+                "properties": {
+                    "app": {"type": "string", "description": "App name from window_list; omit for the frontmost app."},
+                    "title": {"type": "string", "description": "Part of the window title when the app has several windows."},
+                    "layout": {"type": "string", "enum": ["left", "right", "top", "bottom", "top_left", "top_right", "bottom_left", "bottom_right", "maximize", "minimize", "fullscreen"]}
+                },
+                "required": ["layout"]
+            }),
+            safety: SafetyCategory::Act,
+            instant: Vec::new(),
+        },
+        ToolSpec {
             name: "app.open",
             description: "Open an app and bring it to the front. Give name or bundle_id, not both.",
             // Exactly one of the two is required. Providers reject `oneOf` at
@@ -569,6 +591,12 @@ pub fn label(call: &ToolCall) -> String {
         },
         "screen.read" => "Read the screen".to_owned(),
         "screen.shot" => "Look at the screen".to_owned(),
+        "window.list" => "Check open windows".to_owned(),
+        "window.arrange" => match (arg("app"), arg("layout")) {
+            (Some(app), Some(layout)) => format!("Arrange {app} ({layout})"),
+            (None, Some(layout)) => format!("Arrange the window ({layout})"),
+            _ => "Arrange the window".to_owned(),
+        },
         "draw.edit" => edit_label(call),
         "draw.erase" => match arg("id") {
             Some("that") => "Close that".to_owned(),
@@ -613,6 +641,8 @@ mod tests {
             "ui.keys",
             "ui.scroll",
             "ui.drag",
+            "window.list",
+            "window.arrange",
             "app.open",
             "url.open",
             "cursor.point",

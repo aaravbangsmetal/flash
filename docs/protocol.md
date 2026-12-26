@@ -138,6 +138,8 @@ Coordinates are global screen points, with the origin at the top-left of the mai
 | `ui.keys` | `combo` (e.g. `"cmd+shift+t"`) | — |
 | `ui.scroll` | `target?`, `dx`, `dy` | — |
 | `ui.drag` | `from`, `to` | Takeover mode only |
+| `window.list` | — | Compact text: open apps and their windows with titles, frames and state |
+| `window.arrange` | `layout`, `app?`, `title?` | Moves, resizes, maximizes, minimizes or full-screens a window |
 | `app.open` | `name` or `bundle_id` | — |
 | `url.open` | `url` | — |
 | `cursor.point` | `target`, `label?` | Glides Flash's cursor there without acting |

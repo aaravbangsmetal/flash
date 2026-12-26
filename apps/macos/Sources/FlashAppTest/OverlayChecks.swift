@@ -422,8 +422,8 @@ enum OverlayChecks {
         )
         try expect(
             CursorMetrics.side(systemPointerHeight: 30, setting: .large)
-                == 30 * Tokens.Cursor.systemScale * Tokens.Cursor.largeScale,
-            "the system pointer size scales by the token and setting"
+                == min(30 * Tokens.Cursor.systemScale, 13) * Tokens.Cursor.largeScale,
+            "the system pointer size scales by the token and setting, capped small"
         )
         try expect(
             CursorMetrics.side(systemPointerHeight: CGFloat.nan, setting: .small)

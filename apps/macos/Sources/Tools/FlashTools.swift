@@ -72,5 +72,7 @@ public enum FlashTools {
         registry.register(DrawEditTool(overlay: overlay))
         registry.register(DrawEraseTool(overlay: overlay))
         registry.register(WaitTool(permissions: permissions, store: store, sleeper: sleeper))
+        registry.register(WindowListTool(permissions: permissions))
+        registry.register(WindowArrangeTool(permissions: permissions, sleeper: sleeper))
     }
 }
