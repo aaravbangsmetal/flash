@@ -450,6 +450,7 @@ mod tests {
             base_url: Some("https://provider.test/v1/".into()),
             model: "fast-model".into(),
             api_key: Some("sk-secret".into()),
+            ..BrainConfig::default()
         }
     }
 
@@ -693,6 +694,7 @@ mod tests {
             base_url: Some("http://localhost:11434/v1".into()),
             model: "local".into(),
             api_key: None,
+            ..BrainConfig::default()
         };
         let request = chat_request(&local, &[], &[]).expect("request");
         assert_eq!(request.url, "http://localhost:11434/v1/chat/completions");

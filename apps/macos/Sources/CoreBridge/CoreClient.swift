@@ -69,8 +69,17 @@ public final class CoreClient: @unchecked Sendable {
     }
 
     @discardableResult
-    public func config(brain: BrainConfigMessage?, settings: JSONObject) -> Bool {
-        send(ClientMessage.config(brain: brain, settings: settings))
+    public func config(
+        brain: BrainConfigMessage?,
+        settings: JSONObject,
+        speech: SpeechConfigMessage? = nil
+    ) -> Bool {
+        send(ClientMessage.config(brain: brain, settings: settings, speech: speech))
+    }
+
+    @discardableResult
+    public func brainModels(id: String, brain: BrainConfigMessage) -> Bool {
+        send(ClientMessage.brainModels(id: id, brain: brain))
     }
 
     @discardableResult
@@ -101,6 +110,37 @@ public final class CoreClient: @unchecked Sendable {
     @discardableResult
     public func userAudio(pcm16: Data, rate: Int) -> Bool {
         send(ClientMessage.userAudio(pcm16: pcm16, rate: rate))
+    }
+
+    @discardableResult
+    public func userFrame(jpeg: Data, width: Int, height: Int) -> Bool {
+        send(ClientMessage.userFrame(jpeg: jpeg, width: width, height: height))
+    }
+
+    @discardableResult
+    public func speechTranscribe(
+        id: String,
+        pcm16: Data,
+        rate: Int,
+        language: String? = nil
+    ) -> Bool {
+        send(
+            ClientMessage.speechTranscribe(
+                id: id,
+                pcm16: pcm16,
+                rate: rate,
+                language: language
+            )
+        )
+    }
+
+    @discardableResult
+    public func speechSynthesize(
+        id: String,
+        text: String,
+        voice: String? = nil
+    ) -> Bool {
+        send(ClientMessage.speechSynthesize(id: id, text: text, voice: voice))
     }
 
     @discardableResult

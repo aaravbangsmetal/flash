@@ -8,8 +8,11 @@
 //! settings say.
 
 use crate::catalog::{self, SafetyCategory, ToolSpec};
-use crate::protocol::{ControlMode, Settings, ToolCall};
+use crate::protocol::{ControlMode, Settings, ToolCall, screen_app, screen_frame};
 use serde_json::Value;
+
+/// Asked when an acting step has no app header to say which app it would touch.
+const UNKNOWN_APP_QUESTION: &str = "I can't tell which app is on screen. Continue?";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verdict {
@@ -49,7 +52,44 @@ pub fn check_with(call: &ToolCall, settings: &Settings, context: &Context<'_>) -
     {
         return Verdict::Deny(format!("{app} is on the never-touch list"));
     }
-    verdict_for(spec, call, settings, context)
+    if let Some(reason) = blocked_screen_app(call, settings, context) {
+        return Verdict::Deny(reason);
+    }
+    let verdict = verdict_for(spec, call, settings, context);
+    if verdict == Verdict::Allow && unknown_screen_app(call, context) {
+        return Verdict::Ask(UNKNOWN_APP_QUESTION.to_owned());
+    }
+    verdict
+}
+
+/// `ui.*`, `cursor.*` and `draw.*` act inside the app the latest `screen.read`
+/// came from.
+fn acts_in_screen_app(name: &str) -> bool {
+    name.starts_with("ui.") || name.starts_with("cursor.") || name.starts_with("draw.")
+}
+
+fn blocked_screen_app(
+    call: &ToolCall,
+    settings: &Settings,
+    context: &Context<'_>,
+) -> Option<String> {
+    if !acts_in_screen_app(&call.name) {
+        return None;
+    }
+    let app = screen_app(context.screen?)?;
+    settings
+        .blocked_apps
+        .iter()
+        .any(|blocked| app.matches(blocked))
+        .then(|| format!("{} is on the never-touch list", app.name))
+}
+
+/// A `screen.read` without a usable app header leaves the app unknown.
+fn unknown_screen_app(call: &ToolCall, context: &Context<'_>) -> bool {
+    acts_in_screen_app(&call.name)
+        && context
+            .screen
+            .is_some_and(|screen| screen_app(screen).is_none())
 }
 
 fn verdict_for(
@@ -138,15 +178,59 @@ fn ask_first_category(
 }
 
 fn target_category(call: &ToolCall, context: &Context<'_>) -> Option<SafetyCategory> {
-    let reference = target_ref(call)?;
     let screen = context.screen?;
-    let line = element_line(screen, reference).or_else(|| {
-        context
-            .last_element
-            .filter(|last| *last == reference)
-            .and_then(|last| element_line(screen, last))
-    })?;
+    let line = if let Some(reference) = target_ref(call) {
+        element_line(screen, reference).or_else(|| {
+            context
+                .last_element
+                .filter(|last| *last == reference)
+                .and_then(|last| element_line(screen, last))
+        })?
+    } else {
+        let (x, y) = target_point(call)?;
+        element_line_at(screen, x, y)?
+    };
     category_of_line(line)
+}
+
+/// A point target (`{x, y}`) applies the same rules as the element under it:
+/// the smallest element whose frame contains the point.
+fn target_point(call: &ToolCall) -> Option<(f64, f64)> {
+    ["target", "at", "from"].iter().find_map(|key| {
+        let map = call.args.get(*key)?.as_object()?;
+        let x = map.get("x")?.as_f64()?;
+        let y = map.get("y")?.as_f64()?;
+        (x.is_finite() && y.is_finite()).then_some((x, y))
+    })
+}
+
+fn element_line_at(screen: &str, x: f64, y: f64) -> Option<&str> {
+    let mut best: Option<(&str, f64)> = None;
+    for line in screen.lines() {
+        if !has_element_reference(line) {
+            continue;
+        }
+        let Some(frame) = screen_frame(line) else {
+            continue;
+        };
+        if !frame.contains(x, y) {
+            continue;
+        }
+        let area = frame.area();
+        if best.is_none_or(|(_, smallest)| area < smallest) {
+            best = Some((line, area));
+        }
+    }
+    best.map(|(line, _)| line)
+}
+
+/// True for an element line that starts with `#N ` and not a plain value.
+fn has_element_reference(line: &str) -> bool {
+    let Some(rest) = line.strip_prefix('#') else {
+        return false;
+    };
+    let digits = rest.chars().take_while(char::is_ascii_digit).count();
+    digits > 0 && rest[digits..].starts_with(' ')
 }
 
 fn category_of_line(line: &str) -> Option<SafetyCategory> {
@@ -415,7 +499,11 @@ mod tests {
     }
 
     fn screen() -> &'static str {
-        "#1 window Compose\n#2 field To\n#3 field Subject\n#4 text hello\n#5 button Send\n#6 button Delete\n#7 button Buy now\n#8 field Password\n#9 menu Quit Notes\n#10 button Cancel\n#12 button Remove tag\n#13 button Empty Trash\n#14 button Confirm Order\n#15 field Payment method"
+        "app \"Notes\" com.apple.Notes\n#1 window Compose\n#2 field To\n#3 field Subject\n#4 text hello\n#5 button Send\n#6 button Delete\n#7 button Buy now\n#8 field Password\n#9 menu Quit Notes\n#10 button Cancel\n#12 button Remove tag\n#13 button Empty Trash\n#14 button Confirm Order\n#15 field Payment method"
+    }
+
+    fn framed() -> &'static str {
+        "app \"Compose\" com.example.compose\n#1 window \"New Message\" @100,100,800,600\n#2 field \"To\" @120,140,760,30\n#3 button \"Send\" @760,650,100,32\n#4 button \"Delete\" @120,650,100,32\n#5 button \"Cancel\" @230,650,100,32\n#6 text \"Body\" @120,200,760,400"
     }
 
     #[test]
@@ -586,7 +674,7 @@ mod tests {
     #[test]
     fn references_match_whole_tokens_only() {
         let ctx = Context {
-            screen: Some("#12 button Remove tag"),
+            screen: Some("app \"Notes\" com.apple.Notes\n#12 button Remove tag"),
             last_element: None,
         };
         assert_eq!(
@@ -655,8 +743,8 @@ mod tests {
     #[test]
     fn return_where_the_screen_can_send_asks() {
         let settings = Settings::default();
-        let compose = "#1 window \"New Message\"\n#2 text area \"Message\"\n#3 button \"Send\"";
-        let notes = "#1 window \"Notes\"\n#2 text area \"Body\"\n#3 button \"Share\"";
+        let compose = "app \"Compose\" com.example.compose\n#1 window \"New Message\"\n#2 text area \"Message\"\n#3 button \"Send\"";
+        let notes = "app \"Notes\" com.apple.notes\n#1 window \"Notes\"\n#2 text area \"Body\"\n#3 button \"Share\"";
         let with = |screen| Context {
             screen: Some(screen),
             last_element: None,
@@ -750,6 +838,247 @@ mod tests {
                 &call("ui.press", json!({"target": "#5"})),
                 &Settings::default()
             ),
+            Verdict::Allow
+        );
+    }
+
+    #[test]
+    fn a_point_inside_send_asks_like_the_reference() {
+        let settings = Settings::default();
+        let ctx = Context {
+            screen: Some(framed()),
+            last_element: None,
+        };
+        let by_reference = check_with(&call("ui.click", json!({"target": "#3"})), &settings, &ctx);
+        let by_point = check_with(
+            &call("ui.click", json!({"target": {"x": 800, "y": 660}})),
+            &settings,
+            &ctx,
+        );
+        assert_eq!(by_reference, Verdict::Ask("Send this?".into()));
+        assert_eq!(by_point, by_reference);
+
+        let delete = check_with(
+            &call("ui.click", json!({"target": {"x": 150, "y": 660}})),
+            &settings,
+            &ctx,
+        );
+        assert_eq!(delete, Verdict::Ask("Delete this?".into()));
+
+        let press = check_with(
+            &call("ui.press", json!({"target": {"x": 800, "y": 660}})),
+            &settings,
+            &ctx,
+        );
+        assert_eq!(press, Verdict::Ask("Send this?".into()));
+    }
+
+    #[test]
+    fn a_point_in_empty_space_is_allowed() {
+        let settings = Settings::default();
+        let ctx = Context {
+            screen: Some(framed()),
+            last_element: None,
+        };
+        assert_eq!(
+            check_with(
+                &call("ui.click", json!({"target": {"x": 5000, "y": 5000}})),
+                &settings,
+                &ctx
+            ),
+            Verdict::Allow
+        );
+        assert_eq!(
+            check_with(
+                &call("ui.click", json!({"target": {"x": 300, "y": 660}})),
+                &settings,
+                &ctx
+            ),
+            Verdict::Allow
+        );
+        assert_eq!(
+            check_with(
+                &call("ui.click", json!({"target": {"x": 130, "y": 210}})),
+                &settings,
+                &ctx
+            ),
+            Verdict::Allow
+        );
+    }
+
+    #[test]
+    fn the_smallest_element_containing_the_point_decides() {
+        let settings = Settings::default();
+        let nested = "app \"Notes\" com.apple.Notes\n#1 window \"Notes\" @0,0,1000,800\n#2 button \"Send\" @100,100,200,80\n#3 button \"Delete all\" @150,120,80,30\n#4 text \"Body\" @400,400,300,200";
+        let ctx = Context {
+            screen: Some(nested),
+            last_element: None,
+        };
+        assert_eq!(
+            check_with(
+                &call("ui.click", json!({"target": {"x": 170, "y": 130}})),
+                &settings,
+                &ctx
+            ),
+            Verdict::Ask("Delete this?".into())
+        );
+        assert_eq!(
+            check_with(
+                &call("ui.click", json!({"target": {"x": 280, "y": 170}})),
+                &settings,
+                &ctx
+            ),
+            Verdict::Ask("Send this?".into())
+        );
+        assert_eq!(
+            check_with(
+                &call("ui.click", json!({"target": {"x": 500, "y": 500}})),
+                &settings,
+                &ctx
+            ),
+            Verdict::Allow
+        );
+    }
+
+    #[test]
+    fn a_blocked_app_denies_every_acting_step() {
+        let settings = Settings {
+            blocked_apps: vec!["Compose".into()],
+            ..Settings::default()
+        };
+        let ctx = Context {
+            screen: Some(framed()),
+            last_element: None,
+        };
+        for (name, args) in [
+            ("ui.press", json!({"target": "#3"})),
+            ("ui.click", json!({"target": {"x": 800, "y": 660}})),
+            ("ui.focus", json!({"target": "#2"})),
+            ("ui.set_value", json!({"target": "#2", "text": "hi"})),
+            ("ui.type", json!({"text": "hello"})),
+            ("ui.keys", json!({"combo": "cmd+s"})),
+            ("ui.scroll", json!({"dx": 0, "dy": 10})),
+            ("cursor.point", json!({"target": "#3"})),
+            (
+                "draw.mark",
+                json!({"id": "m1", "kind": "arrow", "at": {"x": 1, "y": 2}}),
+            ),
+            ("draw.edit", json!({"id": "m1"})),
+            ("draw.erase", json!({"id": "m1"})),
+        ] {
+            let verdict = check_with(&call(name, args), &settings, &ctx);
+            assert!(
+                matches!(verdict, Verdict::Deny(ref reason) if reason.contains("never-touch")),
+                "{name}: {verdict:?}"
+            );
+        }
+        assert_eq!(
+            check_with(&call("screen.read", json!({})), &settings, &ctx),
+            Verdict::Allow
+        );
+        assert_eq!(
+            check_with(&call("screen.shot", json!({})), &settings, &ctx),
+            Verdict::Allow
+        );
+        assert_eq!(
+            check_with(
+                &call("app.open", json!({"name": "Compose"})),
+                &settings,
+                &ctx
+            ),
+            Verdict::Deny("Compose is on the never-touch list".into())
+        );
+        assert_eq!(
+            check_with(&call("app.open", json!({"name": "Mail"})), &settings, &ctx),
+            Verdict::Allow
+        );
+    }
+
+    #[test]
+    fn a_blocked_app_matches_the_name_or_the_bundle_id() {
+        let ctx = Context {
+            screen: Some(framed()),
+            last_element: None,
+        };
+        for blocked in ["Compose", "com.example.compose", "COMPOSE"] {
+            let settings = Settings {
+                blocked_apps: vec![blocked.into()],
+                ..Settings::default()
+            };
+            assert!(
+                matches!(
+                    check_with(&call("ui.type", json!({"text": "hello"})), &settings, &ctx),
+                    Verdict::Deny(_)
+                ),
+                "{blocked}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_missing_app_header_asks_before_acting() {
+        let settings = Settings::default();
+        let legacy = Context {
+            screen: Some("#1 window Notes\n#2 button Cancel\n#5 button Send"),
+            last_element: None,
+        };
+        assert_eq!(
+            check_with(
+                &call("ui.press", json!({"target": "#2"})),
+                &settings,
+                &legacy
+            ),
+            Verdict::Ask(UNKNOWN_APP_QUESTION.into())
+        );
+        assert_eq!(
+            check_with(
+                &call("ui.type", json!({"text": "hello"})),
+                &settings,
+                &legacy
+            ),
+            Verdict::Ask(UNKNOWN_APP_QUESTION.into())
+        );
+        assert_eq!(
+            check_with(
+                &call("cursor.point", json!({"target": "#2"})),
+                &settings,
+                &legacy
+            ),
+            Verdict::Ask(UNKNOWN_APP_QUESTION.into())
+        );
+        assert_eq!(
+            check_with(
+                &call("draw.mark", json!({"id": "m", "kind": "box", "at": "#2"})),
+                &settings,
+                &legacy
+            ),
+            Verdict::Ask(UNKNOWN_APP_QUESTION.into())
+        );
+        // A category question is more specific than the missing app.
+        assert_eq!(
+            check_with(
+                &call("ui.press", json!({"target": "#5"})),
+                &settings,
+                &legacy
+            ),
+            Verdict::Ask("Send this?".into())
+        );
+        // A malformed header is as unknown as a missing one.
+        let malformed = Context {
+            screen: Some("app Notes\n#1 window Notes\n#2 button Cancel"),
+            last_element: None,
+        };
+        assert_eq!(
+            check_with(
+                &call("ui.press", json!({"target": "#2"})),
+                &settings,
+                &malformed
+            ),
+            Verdict::Ask(UNKNOWN_APP_QUESTION.into())
+        );
+        // Reading the screen itself never needs the header.
+        assert_eq!(
+            check_with(&call("screen.read", json!({})), &settings, &legacy),
             Verdict::Allow
         );
     }

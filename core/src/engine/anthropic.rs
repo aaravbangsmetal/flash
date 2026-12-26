@@ -521,6 +521,7 @@ mod tests {
             base_url: None,
             model: "claude-test".into(),
             api_key: Some("sk-ant-secret".into()),
+            ..BrainConfig::default()
         }
     }
 

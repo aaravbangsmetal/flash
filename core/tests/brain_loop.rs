@@ -127,6 +127,7 @@ fn openai_config() -> BrainConfig {
         base_url: Some("https://fixture.test/v1".into()),
         model: "fast-model".into(),
         api_key: Some("sk-secret".into()),
+        ..BrainConfig::default()
     }
 }
 
@@ -136,6 +137,7 @@ fn anthropic_config() -> BrainConfig {
         base_url: None,
         model: "claude-test".into(),
         api_key: Some("sk-ant-secret".into()),
+        ..BrainConfig::default()
     }
 }
 
@@ -711,6 +713,7 @@ fn session_brain_loop_streams_tools_and_finishes_with_listening() {
     session.handle(Inbound::Config {
         brain: Some(openai_config()),
         settings: Settings::default(),
+        speech: None,
     });
 
     let mut out: Vec<Outbound> = session.handle(Inbound::UserFinal {
@@ -800,6 +803,7 @@ fn an_instant_request_cancels_a_running_model_turn_and_starts_the_next_one_fresh
     session.handle(Inbound::Config {
         brain: Some(openai_config()),
         settings: Settings::default(),
+        speech: None,
     });
 
     let first = session.handle(Inbound::UserFinal {
@@ -899,6 +903,7 @@ fn a_new_user_turn_cancels_the_previous_model_turn_before_sending() {
     session.handle(Inbound::Config {
         brain: Some(openai_config()),
         settings: Settings::default(),
+        speech: None,
     });
 
     let first = session.handle(Inbound::UserFinal {
@@ -975,6 +980,7 @@ fn session_gate_confirm_carries_ui_evidence_from_screen_read() {
     session.handle(Inbound::Config {
         brain: Some(openai_config()),
         settings: Settings::default(),
+        speech: None,
     });
     let _ = session.handle(Inbound::UserFinal {
         text: "send the message".into(),

@@ -67,6 +67,7 @@ mod tests {
             base_url: base.map(str::to_owned),
             model: model.into(),
             api_key: Some("sk-secret".into()),
+            ..BrainConfig::default()
         }
     }
 
@@ -117,6 +118,7 @@ mod tests {
             base_url: None,
             model: "m".into(),
             api_key: None,
+            ..BrainConfig::default()
         };
         assert!(api_key(&no_key).is_err());
     }

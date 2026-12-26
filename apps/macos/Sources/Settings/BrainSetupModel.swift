@@ -13,6 +13,9 @@ public enum BrainKindLabels {
         case .codex: "Codex (ChatGPT plan)"
         case .openaiRealtime: "OpenAI Realtime"
         case .geminiLive: "Gemini Live"
+        case .bedrock: "Amazon Bedrock"
+        case .vertex: "Google Vertex"
+        case .azureOpenAI: "Azure OpenAI"
         }
     }
 
@@ -28,7 +31,20 @@ public enum BrainKindLabels {
             "A live engine; arrives in a later phase."
         case .geminiLive:
             "A live engine; arrives in a later phase."
+        case .bedrock, .vertex:
+            "Cloud credentials arrive in a later phase."
+        case .azureOpenAI:
+            "Endpoint and API version fields arrive in a later phase."
         }
+    }
+}
+
+/// Stands in when a model has no core probe yet, such as a preview built
+/// without one. Test connection reports that the provider isn't available
+/// instead of calling the network from the app.
+private struct UnavailableBrainModelProbe: BrainModelProbing {
+    func models(for config: BrainConfigMessage) async throws -> [String] {
+        throw BrainProbeError.unsupportedProvider
     }
 }
 
@@ -73,7 +89,7 @@ public final class BrainSetupModel {
     ) {
         self.defaults = defaults
         self.secrets = secrets
-        self.probe = probe ?? URLSessionModelProbe()
+        self.probe = probe ?? UnavailableBrainModelProbe()
         self.onChange = onChange
         let kind = SettingsKeys.defaultBrainKind.read(from: defaults)
         self.kind = kind
@@ -90,10 +106,19 @@ public final class BrainSetupModel {
         kind != .codex
     }
 
+    /// False for routes whose credentials aren't a single API key, or whose
+    /// sign-in is external.
+    public var showsAPIKeyField: Bool {
+        kind != .codex && kind != .bedrock && kind != .vertex
+    }
+
     /// True when the route needs a key. Local OpenAI-compatible servers may
     /// not, so the key field stays optional there.
     public var keyIsRequired: Bool {
-        kind != .codex && kind != .openaiCompatible
+        kind != .codex
+            && kind != .openaiCompatible
+            && kind != .bedrock
+            && kind != .vertex
     }
 
     public func saveKeyAndTest() async {
@@ -135,10 +160,12 @@ public final class BrainSetupModel {
         let requestedKind = kind
         let key = Self.storedKey(for: requestedKind, in: secrets) ?? ""
         let trimmedBase = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        // The stored base URL belongs to OpenAI-compatible routes; another
+        // provider's test must never carry it with that provider's key.
         let config = BrainConfigMessage(
             kind: requestedKind,
             model: fastModel,
-            baseURL: trimmedBase.isEmpty ? nil : trimmedBase,
+            baseURL: requestedKind == .openaiCompatible && !trimmedBase.isEmpty ? trimmedBase : nil,
             apiKey: key.isEmpty ? nil : key
         )
         do {
@@ -153,10 +180,14 @@ public final class BrainSetupModel {
             guard kind == requestedKind else { return }
             models = []
             connection = .failed(message: error.message)
+        } catch is CancellationError {
+            guard kind == requestedKind else { return }
+            models = []
+            connection = .idle
         } catch {
             guard kind == requestedKind else { return }
             models = []
-            connection = .failed(message: BrainProbeError.unreachable.message)
+            connection = .failed(message: BrainProbeError.failed.message)
         }
     }
 

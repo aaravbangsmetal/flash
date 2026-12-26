@@ -13,12 +13,18 @@ use crate::gate::{self, Verdict};
 use crate::instant;
 use crate::prompt::{RecentStep, TurnContext};
 use crate::protocol::{
-    BrainConfig, ErrorCode, Inbound, Outbound, PROTOCOL_VERSION, SessionState, Settings,
-    StepStatus, Target, ToolCall,
+    BrainConfig, ErrorCode, FRAME_MIN_INTERVAL_MS, Inbound, MAX_FRAME_BYTES, MAX_FRAME_SIDE,
+    Outbound, PROTOCOL_VERSION, ProviderError, ProviderErrorCode, SPEECH_MAX_AUDIO_BYTES,
+    SPEECH_MAX_AUDIO_SECONDS, SPEECH_MAX_RATE, SPEECH_MAX_TEXT_CHARS, SPEECH_MIN_RATE,
+    SessionState, Settings, SpeechConfig, StepStatus, Target, ToolCall, base64_decoded_len,
 };
 use serde_json::Value;
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+/// Runs blocking provider work off the core thread and returns one event.
+type ModelLister = Arc<dyn Fn(&BrainConfig) -> Result<Vec<String>, EngineError> + Send + Sync>;
 
 /// How many finished steps the prompt shows the model.
 const MAX_RECENT_STEPS: usize = 12;
@@ -69,6 +75,14 @@ pub struct Session {
     turn_calls: usize,
     /// A permission or OS block was already explained in this turn.
     explained_block: bool,
+    /// Cloud speech providers from the latest `config`.
+    speech: Option<SpeechConfig>,
+    /// Results from worker threads that have not been drained yet.
+    results: Arc<Mutex<Vec<Outbound>>>,
+    /// Blocking model lister, on its own worker thread in production.
+    models_lister: ModelLister,
+    /// When the last accepted `user.frame` arrived, to cap the feed rate.
+    last_frame: Option<Instant>,
 }
 
 impl Default for Session {
@@ -107,6 +121,10 @@ impl Session {
             instant_text: None,
             turn_calls: 0,
             explained_block: false,
+            speech: None,
+            results: Arc::new(Mutex::new(Vec::new())),
+            models_lister: Arc::new(crate::engine::models::list_models),
+            last_frame: None,
         }
     }
 
@@ -118,15 +136,32 @@ impl Session {
         }
     }
 
-    /// Drains engine events that arrived since the last message. The C ABI's
-    /// wake command calls this; tests call it directly.
+    /// Replaces the blocking model lister `brain.models` uses. Tests pass a
+    /// fixture; the app gets the provider clients on a worker thread.
+    pub fn set_models_lister<F>(&mut self, lister: F)
+    where
+        F: Fn(&BrainConfig) -> Result<Vec<String>, EngineError> + Send + Sync + 'static,
+    {
+        self.models_lister = Arc::new(lister);
+    }
+
+    /// Drains events that arrived since the last message: worker results and
+    /// engine events. The C ABI's wake command calls this; tests call it too.
     pub fn pump(&mut self) -> Vec<Outbound> {
+        let mut events = self.take_results();
         if !self.active() {
-            return Vec::new();
+            return events;
         }
-        let mut events = self.drain_engine();
+        events.extend(self.drain_engine());
         events.extend(self.maybe_listen());
         events
+    }
+
+    fn take_results(&self) -> Vec<Outbound> {
+        match self.results.lock() {
+            Ok(mut queue) => std::mem::take(&mut *queue),
+            Err(poisoned) => std::mem::take(&mut *poisoned.into_inner()),
+        }
     }
 
     pub fn handle(&mut self, message: Inbound) -> Vec<Outbound> {
@@ -136,7 +171,21 @@ impl Session {
                 shell: _,
                 tools,
             } => self.on_hello(protocol, tools),
-            Inbound::Config { brain, settings } => self.on_config(brain, settings),
+            Inbound::Config {
+                brain,
+                settings,
+                speech,
+            } => self.on_config(brain, settings, speech),
+            Inbound::BrainModels { id, brain } => self.on_brain_models(id, brain),
+            Inbound::SpeechTranscribe {
+                id,
+                pcm16,
+                rate,
+                language,
+            } => self.on_speech_transcribe(id, &pcm16, rate, language.as_deref()),
+            Inbound::SpeechSynthesize { id, text, voice } => {
+                self.on_speech_synthesize(id, &text, voice.as_deref())
+            }
             Inbound::SessionStart => self.on_start(),
             Inbound::SessionStop { .. } => self.on_stop(),
             _ if !self.active() => vec![error_event(
@@ -148,6 +197,11 @@ impl Session {
             Inbound::UserFinal { text } => self.on_request(&text),
             // P2.1: live engines forward microphone audio.
             Inbound::UserAudio { .. } => Vec::new(),
+            Inbound::UserFrame {
+                jpeg,
+                width,
+                height,
+            } => self.on_user_frame(&jpeg, width, height),
             Inbound::ToolResult {
                 id,
                 ok,
@@ -172,8 +226,14 @@ impl Session {
         }]
     }
 
-    fn on_config(&mut self, brain: Option<BrainConfig>, settings: Settings) -> Vec<Outbound> {
+    fn on_config(
+        &mut self,
+        brain: Option<BrainConfig>,
+        settings: Settings,
+        speech: Option<Box<SpeechConfig>>,
+    ) -> Vec<Outbound> {
         self.settings = settings;
+        self.speech = speech.map(|speech| *speech);
         if self.brain == brain {
             return Vec::new();
         }
@@ -211,6 +271,149 @@ impl Session {
         self.recent_steps.clear();
         self.last_element = None;
         self.dropped.clear();
+        self.last_frame = None;
+    }
+
+    /// Runs one blocking job on a worker thread and wakes the core thread
+    /// when its event is ready. `handle` never waits on the network.
+    fn spawn_worker<F>(&self, job: F)
+    where
+        F: FnOnce() -> Outbound + Send + 'static,
+    {
+        let results = self.results.clone();
+        let waker = self.waker.clone();
+        let spawned = std::thread::Builder::new()
+            .name("flash-worker".into())
+            .spawn(move || {
+                let event = job();
+                match results.lock() {
+                    Ok(mut queue) => queue.push(event),
+                    Err(poisoned) => poisoned.into_inner().push(event),
+                }
+                if let Some(wake) = waker {
+                    wake();
+                }
+            });
+        let _ = spawned;
+    }
+
+    /// Lists a provider's models with the core's clients. Works in or out of
+    /// a session so Settings › Brains can test a connection at any time.
+    fn on_brain_models(&mut self, id: String, brain: BrainConfig) -> Vec<Outbound> {
+        let lister = self.models_lister.clone();
+        self.spawn_worker(move || {
+            let (ok, models, error) = match lister(&brain) {
+                Ok(models) => (true, normalize_models(models), None),
+                Err(err) => (
+                    false,
+                    Vec::new(),
+                    Some(crate::engine::models::provider_error(&err)),
+                ),
+            };
+            Outbound::BrainModelsResult {
+                id,
+                ok,
+                models,
+                error,
+            }
+        });
+        Vec::new()
+    }
+
+    /// `user.frame` feeds Gemini Live's optional low-rate screen stream.
+    /// Frames outside the documented limits are rejected; faster frames are
+    /// dropped. Live engines consume accepted frames in P2.2.
+    fn on_user_frame(&mut self, jpeg: &str, width: u32, height: u32) -> Vec<Outbound> {
+        if width == 0 || height == 0 || width > MAX_FRAME_SIDE || height > MAX_FRAME_SIDE {
+            return vec![error_event(
+                ErrorCode::BadMessage,
+                "frame dimensions are out of range".to_owned(),
+            )];
+        }
+        let bytes = base64_decoded_len(jpeg);
+        if bytes == 0 || bytes > MAX_FRAME_BYTES {
+            return vec![error_event(
+                ErrorCode::BadMessage,
+                "frame is empty or too large".to_owned(),
+            )];
+        }
+        let now = Instant::now();
+        if self.last_frame.is_some_and(|last| {
+            now.duration_since(last).as_millis() < FRAME_MIN_INTERVAL_MS as u128
+        }) {
+            return Vec::new();
+        }
+        self.last_frame = Some(now);
+        Vec::new()
+    }
+
+    /// Cloud speech-to-text. The provider call lands in P2.8's engine work;
+    /// until then a configured provider answers `unsupported` and a missing
+    /// one answers `no_provider`, both as safe result codes.
+    fn on_speech_transcribe(
+        &mut self,
+        id: String,
+        pcm16: &str,
+        rate: u32,
+        _language: Option<&str>,
+    ) -> Vec<Outbound> {
+        let error = if self
+            .speech
+            .as_ref()
+            .and_then(|speech| speech.transcribe.as_ref())
+            .is_none()
+        {
+            ProviderError::new(ProviderErrorCode::NoProvider)
+        } else if !(SPEECH_MIN_RATE..=SPEECH_MAX_RATE).contains(&rate)
+            || base64_decoded_len(pcm16) == 0
+        {
+            ProviderError::new(ProviderErrorCode::BadRequest)
+        } else if base64_decoded_len(pcm16) > SPEECH_MAX_AUDIO_BYTES
+            || base64_decoded_len(pcm16) > rate as usize * 2 * SPEECH_MAX_AUDIO_SECONDS as usize
+        {
+            ProviderError::new(ProviderErrorCode::TooLarge)
+        } else {
+            ProviderError::new(ProviderErrorCode::Unsupported)
+        };
+        vec![Outbound::SpeechTranscript {
+            id,
+            ok: false,
+            text: String::new(),
+            error: Some(error),
+        }]
+    }
+
+    /// Provider speech out. The provider call lands in P2.8's engine work;
+    /// until then the result is a safe error code.
+    fn on_speech_synthesize(
+        &mut self,
+        id: String,
+        text: &str,
+        _voice: Option<&str>,
+    ) -> Vec<Outbound> {
+        let error = if self
+            .speech
+            .as_ref()
+            .and_then(|speech| speech.synthesize.as_ref())
+            .is_none()
+        {
+            ProviderError::new(ProviderErrorCode::NoProvider)
+        } else if text.trim().is_empty() || text.chars().count() > SPEECH_MAX_TEXT_CHARS {
+            ProviderError::new(if text.trim().is_empty() {
+                ProviderErrorCode::BadRequest
+            } else {
+                ProviderErrorCode::TooLarge
+            })
+        } else {
+            ProviderError::new(ProviderErrorCode::Unsupported)
+        };
+        vec![Outbound::SpeechAudio {
+            id,
+            ok: false,
+            pcm16: String::new(),
+            rate: 0,
+            error: Some(error),
+        }]
     }
 
     fn on_interrupt(&mut self) -> Vec<Outbound> {
@@ -788,6 +991,21 @@ fn error_event(code: ErrorCode, message: String) -> Outbound {
     Outbound::Error { code, message }
 }
 
+/// Trimmed, unique model ids sorted case-insensitively, as the app shows them.
+fn normalize_models(models: Vec<String>) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut out: Vec<String> = Vec::new();
+    for id in models {
+        let trimmed = id.trim();
+        if trimmed.is_empty() || !seen.insert(trimmed.to_ascii_lowercase()) {
+            continue;
+        }
+        out.push(trimmed.to_owned());
+    }
+    out.sort_by_key(|id| id.to_ascii_lowercase());
+    out
+}
+
 /// `screen_recording` → `Screen Recording`.
 fn permission_title(raw: &str) -> String {
     raw.split(['_', ' '])
@@ -873,6 +1091,7 @@ mod tests {
             base_url: None,
             model: "test-model".into(),
             api_key: Some("sk-secret".into()),
+            ..BrainConfig::default()
         }
     }
 
@@ -1102,6 +1321,7 @@ mod tests {
         session.handle(Inbound::Config {
             brain: Some(brain()),
             settings: Settings::default(),
+            speech: None,
         });
         let mut events = session.handle(Inbound::UserFinal {
             text: "open Notes and write hello".into(),
@@ -1153,6 +1373,7 @@ mod tests {
         session.handle(Inbound::Config {
             brain: Some(brain()),
             settings: Settings::default(),
+            speech: None,
         });
         let events = session.handle(Inbound::UserFinal {
             text: "open Notes and write hello".into(),
@@ -1208,6 +1429,7 @@ mod tests {
                 blocked_apps: vec!["Mail".into()],
                 ..Settings::default()
             },
+            speech: None,
         });
         let events = session.handle(Inbound::UserFinal {
             text: "open Mail".into(),
@@ -1240,6 +1462,7 @@ mod tests {
         session.handle(Inbound::Config {
             brain: Some(brain()),
             settings: Settings::default(),
+            speech: None,
         });
         let events = session.handle(Inbound::UserFinal {
             text: "drag that there".into(),
@@ -1318,8 +1541,10 @@ mod tests {
                 base_url: None,
                 model: "claude".into(),
                 api_key: Some("k".into()),
+                ..BrainConfig::default()
             }),
             settings: Settings::default(),
+            speech: None,
         });
         let events = session.handle(Inbound::UserFinal {
             text: "open Notes and write hello".into(),
@@ -1440,6 +1665,7 @@ mod tests {
         session.handle(Inbound::Config {
             brain: Some(brain()),
             settings: Settings::default(),
+            speech: None,
         });
         (session, state)
     }
@@ -1595,6 +1821,7 @@ mod tests {
         session.handle(Inbound::Config {
             brain: Some(brain()),
             settings: Settings::default(),
+            speech: None,
         });
         let events = session.handle(Inbound::UserFinal {
             text: "read and send".into(),
@@ -1720,6 +1947,7 @@ mod tests {
         session.handle(Inbound::Config {
             brain: Some(brain()),
             settings: Settings::default(),
+            speech: None,
         });
         session.handle(Inbound::UserFinal {
             text: "summarise this".into(),
@@ -1737,6 +1965,7 @@ mod tests {
                 blocked_apps: vec!["Mail".into()],
                 ..Settings::default()
             },
+            speech: None,
         });
         session.handle(Inbound::UserFinal {
             text: "please open Mail for me".into(),
@@ -1804,6 +2033,7 @@ mod tests {
         session.handle(Inbound::Config {
             brain: Some(brain()),
             settings: Settings::default(),
+            speech: None,
         });
         session.handle(Inbound::UserFinal {
             text: "tell me a story".into(),
@@ -1834,6 +2064,7 @@ mod tests {
         session.handle(Inbound::Config {
             brain: Some(brain()),
             settings: Settings::default(),
+            speech: None,
         });
         let asked = session.handle(Inbound::UserFinal {
             text: "drag that over".into(),
@@ -1894,6 +2125,7 @@ mod tests {
         let changed = session.handle(Inbound::Config {
             brain: Some(other),
             settings: Settings::default(),
+            speech: None,
         });
         assert_eq!(states(&changed), vec![SessionState::Listening]);
     }
@@ -1933,6 +2165,7 @@ mod tests {
         session.handle(Inbound::Config {
             brain: Some(brain()),
             settings: Settings::default(),
+            speech: None,
         });
         let events = session.handle(Inbound::UserFinal {
             text: "open my downloads folder".into(),
@@ -1980,6 +2213,7 @@ mod tests {
         session.handle(Inbound::Config {
             brain: Some(brain()),
             settings: Settings::default(),
+            speech: None,
         });
         session.handle(Inbound::UserFinal {
             text: "what's on screen".into(),
@@ -2042,6 +2276,7 @@ mod tests {
         session.handle(Inbound::Config {
             brain: Some(brain()),
             settings: Settings::default(),
+            speech: None,
         });
         let mut events = session.handle(Inbound::UserFinal {
             text: "wait a lot".into(),
@@ -2067,5 +2302,349 @@ mod tests {
         assert_eq!(permission_title("accessibility"), "Accessibility");
         assert_eq!(permission_title("screen_recording"), "Screen Recording");
         assert_eq!(permission_title("speech recognition"), "Speech Recognition");
+    }
+
+    /// Polls `pump` until a worker event arrives; tests never wait on the network.
+    fn pump_until_result(session: &mut Session) -> Outbound {
+        let deadline = Instant::now() + std::time::Duration::from_secs(3);
+        loop {
+            if let Some(event) = session.pump().into_iter().next() {
+                return event;
+            }
+            assert!(Instant::now() < deadline, "no worker result arrived");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
+
+    #[test]
+    fn brain_models_answers_outside_a_session_with_sorted_unique_ids() {
+        let mut session = Session::default();
+        session.set_models_lister(|_| {
+            Ok(vec![
+                "zeta".into(),
+                "Alpha".into(),
+                "alpha".into(),
+                " ".into(),
+            ])
+        });
+        assert!(
+            session
+                .handle(Inbound::BrainModels {
+                    id: "m1".into(),
+                    brain: brain(),
+                })
+                .is_empty()
+        );
+        assert_eq!(
+            pump_until_result(&mut session),
+            Outbound::BrainModelsResult {
+                id: "m1".into(),
+                ok: true,
+                models: vec!["Alpha".into(), "zeta".into()],
+                error: None,
+            }
+        );
+    }
+
+    #[test]
+    fn brain_models_failures_carry_a_safe_code() {
+        let mut session = Session::default();
+        session.set_models_lister(|_| {
+            Err(EngineError::new(
+                ErrorCode::BrainFailed,
+                "provider returned HTTP 401",
+            ))
+        });
+        session.handle(Inbound::BrainModels {
+            id: "m2".into(),
+            brain: brain(),
+        });
+        assert_eq!(
+            pump_until_result(&mut session),
+            Outbound::BrainModelsResult {
+                id: "m2".into(),
+                ok: false,
+                models: Vec::new(),
+                error: Some(ProviderError::status(ProviderErrorCode::Unauthorized, 401)),
+            }
+        );
+    }
+
+    fn cloud_speech() -> SpeechConfig {
+        let provider = crate::protocol::SpeechProvider {
+            kind: crate::protocol::SpeechKind::OpenaiCompatible,
+            base_url: None,
+            model: Some("whisper-1".into()),
+            voice: None,
+            api_key: Some("sk-speech".into()),
+        };
+        SpeechConfig {
+            transcribe: Some(provider.clone()),
+            synthesize: Some(provider),
+        }
+    }
+
+    #[test]
+    fn speech_requests_answer_with_safe_codes_and_limits() {
+        let mut session = Session::default();
+        let outcome = session.handle(Inbound::SpeechTranscribe {
+            id: "s1".into(),
+            pcm16: "AAAA".into(),
+            rate: 16_000,
+            language: None,
+        });
+        assert_eq!(
+            outcome,
+            vec![Outbound::SpeechTranscript {
+                id: "s1".into(),
+                ok: false,
+                text: String::new(),
+                error: Some(ProviderError::new(ProviderErrorCode::NoProvider)),
+            }]
+        );
+        let outcome = session.handle(Inbound::SpeechSynthesize {
+            id: "s2".into(),
+            text: "Done.".into(),
+            voice: None,
+        });
+        assert_eq!(
+            outcome,
+            vec![Outbound::SpeechAudio {
+                id: "s2".into(),
+                ok: false,
+                pcm16: String::new(),
+                rate: 0,
+                error: Some(ProviderError::new(ProviderErrorCode::NoProvider)),
+            }]
+        );
+
+        session.handle(Inbound::Config {
+            brain: None,
+            settings: Settings::default(),
+            speech: Some(Box::new(cloud_speech())),
+        });
+        let bad_rate = session.handle(Inbound::SpeechTranscribe {
+            id: "s3".into(),
+            pcm16: "AAAA".into(),
+            rate: 4_000,
+            language: None,
+        });
+        assert!(matches!(
+            &bad_rate[0],
+            Outbound::SpeechTranscript { error: Some(error), .. }
+                if error.code == ProviderErrorCode::BadRequest
+        ));
+        let too_long = "A".repeat(1_300_000);
+        let too_large = session.handle(Inbound::SpeechTranscribe {
+            id: "s4".into(),
+            pcm16: too_long,
+            rate: 8_000,
+            language: None,
+        });
+        assert!(matches!(
+            &too_large[0],
+            Outbound::SpeechTranscript { error: Some(error), .. }
+                if error.code == ProviderErrorCode::TooLarge
+        ));
+        let configured = session.handle(Inbound::SpeechTranscribe {
+            id: "s5".into(),
+            pcm16: "AAAA".into(),
+            rate: 16_000,
+            language: Some("en".into()),
+        });
+        assert!(matches!(
+            &configured[0],
+            Outbound::SpeechTranscript { error: Some(error), .. }
+                if error.code == ProviderErrorCode::Unsupported
+        ));
+        let empty_text = session.handle(Inbound::SpeechSynthesize {
+            id: "s6".into(),
+            text: "   ".into(),
+            voice: None,
+        });
+        assert!(matches!(
+            &empty_text[0],
+            Outbound::SpeechAudio { error: Some(error), .. }
+                if error.code == ProviderErrorCode::BadRequest
+        ));
+        let long_text = "a".repeat(SPEECH_MAX_TEXT_CHARS + 1);
+        let too_much_text = session.handle(Inbound::SpeechSynthesize {
+            id: "s7".into(),
+            text: long_text,
+            voice: None,
+        });
+        assert!(matches!(
+            &too_much_text[0],
+            Outbound::SpeechAudio { error: Some(error), .. }
+                if error.code == ProviderErrorCode::TooLarge
+        ));
+        let ok_text = session.handle(Inbound::SpeechSynthesize {
+            id: "s8".into(),
+            text: "Done.".into(),
+            voice: Some("alloy".into()),
+        });
+        assert!(matches!(
+            &ok_text[0],
+            Outbound::SpeechAudio { error: Some(error), .. }
+                if error.code == ProviderErrorCode::Unsupported
+        ));
+        let debug = format!("{:?}", cloud_speech());
+        assert!(!debug.contains("sk-speech"));
+    }
+
+    #[test]
+    fn user_frames_are_only_accepted_inside_a_session_and_within_limits() {
+        let mut session = Session::default();
+        let outside = session.handle(Inbound::UserFrame {
+            jpeg: "AAAA".into(),
+            width: 100,
+            height: 100,
+        });
+        assert_eq!(errors(&outside), vec![ErrorCode::NotInSession]);
+
+        session.handle(Inbound::SessionStart);
+        let too_wide = session.handle(Inbound::UserFrame {
+            jpeg: "AAAA".into(),
+            width: MAX_FRAME_SIDE + 1,
+            height: 100,
+        });
+        assert_eq!(errors(&too_wide), vec![ErrorCode::BadMessage]);
+        let empty = session.handle(Inbound::UserFrame {
+            jpeg: String::new(),
+            width: 100,
+            height: 100,
+        });
+        assert_eq!(errors(&empty), vec![ErrorCode::BadMessage]);
+        let bad = session.handle(Inbound::UserFrame {
+            jpeg: "not base64!".into(),
+            width: 100,
+            height: 100,
+        });
+        assert_eq!(errors(&bad), vec![ErrorCode::BadMessage]);
+        let first = session.handle(Inbound::UserFrame {
+            jpeg: "AAAA".into(),
+            width: 100,
+            height: 100,
+        });
+        assert!(first.is_empty(), "{first:?}");
+        // Frames faster than one a second are dropped quietly.
+        let second = session.handle(Inbound::UserFrame {
+            jpeg: "AAAA".into(),
+            width: 100,
+            height: 100,
+        });
+        assert!(second.is_empty(), "{second:?}");
+    }
+
+    #[test]
+    fn a_user_stop_ends_the_session() {
+        let mut session = started();
+        let events = session.handle(Inbound::SessionStop {
+            reason: StopReason::User,
+        });
+        assert_eq!(
+            events,
+            vec![Outbound::State {
+                state: SessionState::Idle
+            }]
+        );
+    }
+
+    #[test]
+    fn a_point_click_on_a_framed_send_button_asks_like_a_reference() {
+        let script = vec![
+            EngineEvent::ToolCall(ToolCall {
+                id: "call_read".into(),
+                name: "screen.read".into(),
+                args: json!({}),
+            }),
+            EngineEvent::ToolCall(ToolCall {
+                id: "call_click".into(),
+                name: "ui.click".into(),
+                args: json!({"target": {"x": 800, "y": 660}}),
+            }),
+            EngineEvent::Finished,
+        ];
+        let mut session = Session::new(scripted_with(script));
+        hello(&mut session, &all_tools());
+        session.handle(Inbound::SessionStart);
+        session.handle(Inbound::Config {
+            brain: Some(brain()),
+            settings: Settings::default(),
+            speech: None,
+        });
+        let events = session.handle(Inbound::UserFinal {
+            text: "click send".into(),
+        });
+        assert_eq!(tool_calls(&events)[0].1, "screen.read");
+        let read_result = session.handle(Inbound::ToolResult {
+            id: "call_read".into(),
+            ok: true,
+            output: json!(
+                "app \"Compose\" com.example.compose\n#1 window \"New Message\" @100,100,800,600\n#3 button \"Send\" @760,650,100,32"
+            ),
+            error: None,
+        });
+        assert!(tool_calls(&read_result).is_empty());
+        assert!(
+            read_result.iter().any(|event| matches!(
+                event,
+                Outbound::Confirm { text, target: Some(Target::Point { x, y }), .. }
+                    if text == "Send this?" && *x == 800.0 && *y == 660.0
+            )),
+            "{read_result:?}"
+        );
+    }
+
+    #[test]
+    fn a_step_inside_a_blocked_app_is_denied_and_never_dispatched() {
+        let script = vec![
+            EngineEvent::ToolCall(ToolCall {
+                id: "call_read".into(),
+                name: "screen.read".into(),
+                args: json!({}),
+            }),
+            EngineEvent::ToolCall(ToolCall {
+                id: "call_press".into(),
+                name: "ui.press".into(),
+                args: json!({"target": "#2"}),
+            }),
+            EngineEvent::Finished,
+        ];
+        let mut session = Session::new(scripted_with(script));
+        hello(&mut session, &all_tools());
+        session.handle(Inbound::SessionStart);
+        session.handle(Inbound::Config {
+            brain: Some(brain()),
+            settings: Settings {
+                blocked_apps: vec!["com.example.compose".into()],
+                ..Settings::default()
+            },
+            speech: None,
+        });
+        session.handle(Inbound::UserFinal {
+            text: "press cancel".into(),
+        });
+        let read_result = session.handle(Inbound::ToolResult {
+            id: "call_read".into(),
+            ok: true,
+            output: json!(
+                "app \"Compose\" com.example.compose\n#1 window \"New Message\" @0,0,800,600\n#2 button \"Cancel\" @10,10,80,30"
+            ),
+            error: None,
+        });
+        assert!(tool_calls(&read_result).is_empty());
+        assert!(
+            !read_result
+                .iter()
+                .any(|event| matches!(event, Outbound::Confirm { .. }))
+        );
+        assert!(read_result.iter().any(|event| matches!(
+            event,
+            Outbound::Step { id, status: StepStatus::Failed, .. } if id == "call_press"
+        )));
+        assert!(read_result.iter().any(
+            |event| matches!(event, Outbound::Say { text, .. } if text.contains("never-touch"))
+        ));
     }
 }

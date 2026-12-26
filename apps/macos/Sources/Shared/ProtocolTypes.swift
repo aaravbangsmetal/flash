@@ -25,6 +25,8 @@ public enum StopReason: String, Codable, Sendable, CaseIterable {
     case timeout
     case menu
     case quit
+    /// Takeover stopped by real user input.
+    case user
 }
 
 public enum ErrorCode: String, Codable, Sendable, CaseIterable {
@@ -46,6 +48,9 @@ public enum BrainKind: String, Codable, Sendable, CaseIterable {
     case codex
     case openaiRealtime = "openai_realtime"
     case geminiLive = "gemini_live"
+    case bedrock
+    case vertex
+    case azureOpenAI = "azure_openai"
 }
 
 /// A point or an element from `screen.read` ("#12").
@@ -54,18 +59,55 @@ public enum ScreenTarget: Equatable, Sendable {
     case point(CGPoint)
 }
 
-/// The brain half of a `config` message. `Debug` never shows the key.
+/// The brain half of a `config` message. `Debug` never shows a secret.
 public struct BrainConfigMessage: Codable, Sendable, Equatable, CustomDebugStringConvertible {
     public var kind: BrainKind
     public var model: String
     public var baseURL: String?
     public var apiKey: String?
+    /// Cloud routes: Bedrock region or Vertex location.
+    public var region: String?
+    /// Vertex project id.
+    public var project: String?
+    /// Azure OpenAI endpoint.
+    public var endpoint: String?
+    /// Azure OpenAI API version.
+    public var apiVersion: String?
+    /// Bedrock access key id.
+    public var accessKeyID: String?
+    /// Bedrock secret access key.
+    public var secretAccessKey: String?
+    /// Bedrock session token.
+    public var sessionToken: String?
+    /// Vertex OAuth access token.
+    public var accessToken: String?
 
-    public init(kind: BrainKind, model: String, baseURL: String? = nil, apiKey: String? = nil) {
+    public init(
+        kind: BrainKind,
+        model: String,
+        baseURL: String? = nil,
+        apiKey: String? = nil,
+        region: String? = nil,
+        project: String? = nil,
+        endpoint: String? = nil,
+        apiVersion: String? = nil,
+        accessKeyID: String? = nil,
+        secretAccessKey: String? = nil,
+        sessionToken: String? = nil,
+        accessToken: String? = nil
+    ) {
         self.kind = kind
         self.model = model
         self.baseURL = baseURL
         self.apiKey = apiKey
+        self.region = region
+        self.project = project
+        self.endpoint = endpoint
+        self.apiVersion = apiVersion
+        self.accessKeyID = accessKeyID
+        self.secretAccessKey = secretAccessKey
+        self.sessionToken = sessionToken
+        self.accessToken = accessToken
     }
 
     enum CodingKeys: String, CodingKey {
@@ -73,6 +115,14 @@ public struct BrainConfigMessage: Codable, Sendable, Equatable, CustomDebugStrin
         case model
         case baseURL = "base_url"
         case apiKey = "api_key"
+        case region
+        case project
+        case endpoint
+        case apiVersion = "api_version"
+        case accessKeyID = "access_key_id"
+        case secretAccessKey = "secret_access_key"
+        case sessionToken = "session_token"
+        case accessToken = "access_token"
     }
 
     public var jsonObject: JSONObject {
@@ -80,18 +130,31 @@ public struct BrainConfigMessage: Codable, Sendable, Equatable, CustomDebugStrin
             "kind": .string(kind.rawValue),
             "model": .string(model),
         ]
-        if let baseURL {
-            object["base_url"] = .string(baseURL)
-        }
-        if let apiKey {
-            object["api_key"] = .string(apiKey)
+        let optional: [(String, String?)] = [
+            ("base_url", baseURL),
+            ("api_key", apiKey),
+            ("region", region),
+            ("project", project),
+            ("endpoint", endpoint),
+            ("api_version", apiVersion),
+            ("access_key_id", accessKeyID),
+            ("secret_access_key", secretAccessKey),
+            ("session_token", sessionToken),
+            ("access_token", accessToken),
+        ]
+        for (key, value) in optional {
+            if let value {
+                object[key] = .string(value)
+            }
         }
         return object
     }
 
     public var debugDescription: String {
-        let key = apiKey.map { _ in "<redacted>" } ?? "nil"
-        return "BrainConfigMessage(kind: \(kind.rawValue), model: \(model), baseURL: \(baseURL ?? "nil"), apiKey: \(key))"
+        func redacted(_ value: String?) -> String {
+            value == nil ? "nil" : "<redacted>"
+        }
+        return "BrainConfigMessage(kind: \(kind.rawValue), model: \(model), baseURL: \(baseURL ?? "nil"), apiKey: \(redacted(apiKey)), region: \(region ?? "nil"), project: \(project ?? "nil"), endpoint: \(endpoint ?? "nil"), apiVersion: \(apiVersion ?? "nil"), accessKeyID: \(redacted(accessKeyID)), secretAccessKey: \(redacted(secretAccessKey)), sessionToken: \(redacted(sessionToken)), accessToken: \(redacted(accessToken)))"
     }
 }
 

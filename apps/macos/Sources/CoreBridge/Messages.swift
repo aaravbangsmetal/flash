@@ -17,11 +17,27 @@ public enum ClientMessage {
         ])
     }
 
-    public static func config(brain: BrainConfigMessage?, settings: JSONObject) -> JSONValue {
-        .object([
+    public static func config(
+        brain: BrainConfigMessage?,
+        settings: JSONObject,
+        speech: SpeechConfigMessage? = nil
+    ) -> JSONValue {
+        var object: JSONObject = [
             "type": .string("config"),
             "brain": brain.map { .object($0.jsonObject) } ?? .null,
             "settings": .object(settings),
+        ]
+        if let speech {
+            object["speech"] = .object(speech.jsonObject)
+        }
+        return .object(object)
+    }
+
+    public static func brainModels(id: String, brain: BrainConfigMessage) -> JSONValue {
+        .object([
+            "type": .string("brain.models"),
+            "id": .string(id),
+            "brain": .object(brain.jsonObject),
         ])
     }
 
@@ -56,6 +72,49 @@ public enum ClientMessage {
             "pcm16": .string(pcm16.base64EncodedString()),
             "rate": .number(Double(rate)),
         ])
+    }
+
+    public static func userFrame(jpeg: Data, width: Int, height: Int) -> JSONValue {
+        .object([
+            "type": .string("user.frame"),
+            "jpeg": .string(jpeg.base64EncodedString()),
+            "width": .number(Double(width)),
+            "height": .number(Double(height)),
+        ])
+    }
+
+    public static func speechTranscribe(
+        id: String,
+        pcm16: Data,
+        rate: Int,
+        language: String? = nil
+    ) -> JSONValue {
+        var object: JSONObject = [
+            "type": .string("speech.transcribe"),
+            "id": .string(id),
+            "pcm16": .string(pcm16.base64EncodedString()),
+            "rate": .number(Double(rate)),
+        ]
+        if let language {
+            object["language"] = .string(language)
+        }
+        return .object(object)
+    }
+
+    public static func speechSynthesize(
+        id: String,
+        text: String,
+        voice: String? = nil
+    ) -> JSONValue {
+        var object: JSONObject = [
+            "type": .string("speech.synthesize"),
+            "id": .string(id),
+            "text": .string(text),
+        ]
+        if let voice {
+            object["voice"] = .string(voice)
+        }
+        return .object(object)
     }
 
     public static func toolResult(
