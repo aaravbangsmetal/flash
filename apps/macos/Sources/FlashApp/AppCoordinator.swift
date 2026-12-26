@@ -89,8 +89,14 @@ public final class AppCoordinator {
     @ObservationIgnored private var brainKind: BrainKind?
     @ObservationIgnored private var speechRouter: CoreSpeechRouter?
     @ObservationIgnored private let frameSource: (any LiveFrameCapturing)?
+    @ObservationIgnored private let userActivity: any UserActivityMonitoring
+    @ObservationIgnored private let controlMode: @MainActor () -> ControlMode
     @ObservationIgnored private var frameTask: Task<Void, Never>?
     @ObservationIgnored private var frameFailures = 0
+    /// Set once the core asks for a takeover-only tool this run; cleared when
+    /// acting ends or the session stops.
+    @ObservationIgnored private var takeoverToolRequested = false
+    @ObservationIgnored private var isMonitoringTakeover = false
 
     public convenience init() {
         let overlay = OverlayPresenter()
@@ -129,7 +135,11 @@ public final class AppCoordinator {
         reduceMotion: @escaping @MainActor () -> Bool = {
             NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         },
-        frameSource: (any LiveFrameCapturing)? = nil
+        frameSource: (any LiveFrameCapturing)? = nil,
+        userActivity: (any UserActivityMonitoring)? = nil,
+        controlMode: @escaping @MainActor () -> ControlMode = {
+            SettingsKeys.controlMode.read()
+        }
     ) {
         self.notch = notch
         self.overlay = overlay
@@ -141,6 +151,9 @@ public final class AppCoordinator {
         self.brain = brain
         self.permissions = permissions
         self.frameSource = frameSource
+        self.userActivity = userActivity
+            ?? UserActivityMonitor(syntheticMarker: InputEventFactory.syntheticMarker)
+        self.controlMode = controlMode
         self.coreVersion = CoreClient.version
         FlashLog.app.info(
             "launch core=\(CoreClient.version, privacy: .public) protocol=\(CoreProtocol.version, privacy: .public)"
@@ -186,11 +199,13 @@ public final class AppCoordinator {
         sessionGeneration += 1
         permissionsReady = false
         isSessionOpen = true
+        takeoverToolRequested = false
         FlashLog.session.info("session start generation=\(self.sessionGeneration, privacy: .public)")
         sessionKeys.sessionDidStart()
         core?.sessionStart()
         typedInput?.start()
         showCursor()
+        updateTakeoverMonitoring()
         permissionTask?.cancel()
         let generation = sessionGeneration
         permissionTask = Task { [weak self] in
@@ -219,6 +234,7 @@ public final class AppCoordinator {
         if isSessionOpen, state != .idle {
             startLiveFramesIfNeeded()
         }
+        updateTakeoverMonitoring()
     }
 
     /// Plays the notch's first-launch reveal once, while no session is running.
@@ -367,6 +383,34 @@ public final class AppCoordinator {
             self?.handleVoiceStatus(status)
         }
         notch.onStop = { [weak self] in self?.stopSession(.escape) }
+        userActivity.onUserActivity = { [weak self] in
+            self?.stopTakeoverForUserInput()
+        }
+    }
+
+    /// Starts watching real input when a takeover run begins and stops when it
+    /// ends. Background-mode acting with no takeover tool leaves the pointer
+    /// and input alone.
+    private func updateTakeoverMonitoring() {
+        let shouldMonitor = TakeoverPolicy.monitorsInput(
+            controlMode: controlMode(),
+            state: state,
+            isSessionOpen: isSessionOpen,
+            takeoverToolRequested: takeoverToolRequested
+        )
+        guard shouldMonitor != isMonitoringTakeover else { return }
+        isMonitoringTakeover = shouldMonitor
+        if shouldMonitor {
+            userActivity.start()
+        } else {
+            userActivity.stop()
+        }
+    }
+
+    /// Real user input during takeover ends everything with reason `user`.
+    private func stopTakeoverForUserInput() {
+        guard isSessionOpen, state == .acting else { return }
+        stopSession(.user)
     }
 
     private func showRequest(_ text: String) {
@@ -526,6 +570,8 @@ public final class AppCoordinator {
 
     private func endOfSession() {
         stopLiveFrames()
+        takeoverToolRequested = false
+        updateTakeoverMonitoring()
         overlay.hide()
         notch.voiceLevel = nil
         FlashTools.cleanUpTemporaryFiles()
@@ -594,6 +640,10 @@ public final class AppCoordinator {
             case .thinking, .acting, .speaking:
                 break
             }
+            if newState != .acting {
+                takeoverToolRequested = false
+            }
+            updateTakeoverMonitoring()
         case .step(let id, let label, let status):
             if let index = steps.firstIndex(where: { $0.id == id }) {
                 steps[index].label = label
@@ -603,6 +653,12 @@ public final class AppCoordinator {
             }
             notch.steps = steps
         case .toolCall(let id, let name, let args):
+            // An allowed takeover tool starts (or confirms) a takeover run
+            // even when Settings › Control is Background and the gate asked.
+            if TakeoverPolicy.isTakeoverTool(name) {
+                takeoverToolRequested = true
+                updateTakeoverMonitoring()
+            }
             Task { [weak self] in
                 guard let self else { return }
                 let started = ContinuousClock.now

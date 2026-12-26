@@ -48,9 +48,14 @@ You can restyle anything Flash has put on screen by asking: "bigger", "make it r
 | Mode | How Flash acts | Your mouse |
 |---|---|---|
 | **Background** (default) | Presses buttons and sets text through Accessibility. Falls back to clicking and typing only when it must, and puts your pointer back afterwards. | Stays yours |
-| **Takeover** | Moves the real pointer, for drawing, dragging, canvas apps and games. | Flash's. Moving the mouse or pressing any key stops the run. |
+| **Takeover** | Moves the real pointer, for drawing, dragging, canvas apps and games. | Flash's. Moving the mouse, clicking or pressing a key stops the run. |
 
 Flash switches to takeover only after asking you, once per request.
+
+- **Background** never watches your input: clicks and scrolls move the pointer only for the action and put it back where it was. Flash's own clicks and typing are tagged as synthetic so nothing mistakes them for yours.
+- **Takeover** is a run where Flash owns the pointer: Settings › Control set to Takeover, or a step using a takeover-only tool such as `ui.drag` that you allowed when Flash asked. `ui.drag` presses at the start target, drags through intermediate steps and releases at the end target; the pointer stays there.
+- While a takeover run is acting, the app watches for real user input: pointer movement, a mouse button down, or any key down. The first one ends the session with `session.stop` reason `user`, stopping the pointer action, voice and overlays together. Flash's own synthetic drag, click and key events carry a marker and never stop the run themselves. Flash uses ordinary event monitors, never an event tap, so it never swallows your input.
+- Leaving acting or stopping the session ends the takeover watch immediately.
 
 ## Asking first
 

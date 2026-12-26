@@ -81,4 +81,17 @@ public struct InputDriver {
         }
         return true
     }
+
+    /// A takeover drag: the real pointer goes down at `from`, drags to `to`
+    /// and stays there. Unlike click and scroll it never puts the pointer
+    /// back; real user input stops the run instead.
+    public func drag(from: CGPoint, to: CGPoint) -> Bool {
+        let events = InputEventFactory.dragEvents(from: from, to: to)
+        guard !events.isEmpty else { return false }
+        poster.warpPointer(to: from)
+        for event in events {
+            poster.post(event)
+        }
+        return true
+    }
 }

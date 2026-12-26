@@ -20,9 +20,21 @@ public enum PointerButton: String, Sendable, CaseIterable {
 public enum InputEventFactory {
     /// CGEventKeyboardSetUnicodeString caps one event at 20 UTF-16 units.
     public static let maxUnicodeChunk = 20
+    /// Stamped on every event Flash synthesizes (`eventSourceUserData`) so the
+    /// takeover monitor can tell Flash's own input from the user's.
+    public static let syntheticMarker: Int64 = 0x464C_4153
+    /// Furthest apart interpolated drag events are, in points.
+    public static let dragStepDistance: CGFloat = 8
+    /// Caps one drag's event count so a cross-screen drag stays small.
+    public static let maxDragSteps = 24
 
     private static func source() -> CGEventSource? {
         CGEventSource(stateID: .hidSystemState)
+    }
+
+    private static func stamp(_ event: CGEvent) -> CGEvent {
+        event.setIntegerValueField(.eventSourceUserData, value: syntheticMarker)
+        return event
     }
 
     public static func keyEvents(for combo: KeyCombo) -> [CGEvent] {
@@ -37,7 +49,7 @@ public enum InputEventFactory {
         ) else { return [] }
         down.flags = combo.flags
         up.flags = combo.flags
-        return [down, up]
+        return [stamp(down), stamp(up)]
     }
 
     /// A down/up pair per 20-unit chunk, never splitting a surrogate pair.
@@ -67,8 +79,8 @@ public enum InputEventFactory {
             up.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: &upUnits)
             down.flags = []
             up.flags = []
-            events.append(down)
-            events.append(up)
+            events.append(stamp(down))
+            events.append(stamp(up))
             index = end
         }
         return events
@@ -126,7 +138,39 @@ public enum InputEventFactory {
         if clickState > 0 {
             event.setIntegerValueField(.mouseEventClickState, value: Int64(clickState))
         }
-        return event
+        return stamp(event)
+    }
+
+    /// A left-button drag from `from` to `to`: the move, mouse down,
+    /// interpolated drag events and the mouse up, all stamped as synthetic.
+    /// A zero-length drag still posts the down and up at the same point.
+    public static func dragEvents(from: CGPoint, to: CGPoint) -> [CGEvent] {
+        guard from.x.isFinite, from.y.isFinite, to.x.isFinite, to.y.isFinite else { return [] }
+        guard let moved = mouseEvent(type: .mouseMoved, at: from, button: .left, clickState: 0),
+              let down = mouseEvent(type: .leftMouseDown, at: from, button: .left, clickState: 1),
+              let up = mouseEvent(type: .leftMouseUp, at: to, button: .left, clickState: 1)
+        else { return [] }
+        var events: [CGEvent] = [moved, down]
+        let dx = to.x - from.x
+        let dy = to.y - from.y
+        let distance = (dx * dx + dy * dy).squareRoot()
+        if distance > 0 {
+            let requested = Int((distance / dragStepDistance).rounded(.up))
+            let steps = min(max(requested, 1), maxDragSteps)
+            for step in 1...steps {
+                let progress = CGFloat(step) / CGFloat(steps)
+                let point = CGPoint(x: from.x + dx * progress, y: from.y + dy * progress)
+                guard let dragged = mouseEvent(
+                    type: .leftMouseDragged,
+                    at: point,
+                    button: .left,
+                    clickState: 1
+                ) else { return [] }
+                events.append(dragged)
+            }
+        }
+        events.append(up)
+        return events
     }
 
     /// Positive `dx` and `dy` scroll right and down, matching screen coordinates;
@@ -141,7 +185,7 @@ public enum InputEventFactory {
             wheel3: 0
         ) else { return nil }
         event.location = point
-        return event
+        return stamp(event)
     }
 
     static func clampDelta(_ value: Double) -> Int32 {
