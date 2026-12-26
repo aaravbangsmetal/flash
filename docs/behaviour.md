@@ -19,6 +19,8 @@ A session is one conversation. Flash only listens or acts during one.
 - A single Esc always goes to the app you're using. Only a double Esc is Flash's.
 - Your normal ⌃⌥ shortcuts keep working, because they always include a third key.
 - macOS shows its orange microphone dot whenever the mic is on. Flash never tries to hide it.
+- With a live engine (`openai_realtime` or `gemini_live`), your microphone audio streams to Flash's core for the whole session instead of being transcribed on this Mac, and Flash's spoken audio comes back through the same voice engine used for spoken answers. Muting still stops the microphone. If Settings › Voice turns on screen frames, Gemini Live also receives a low-rate, downscaled frame of the main display while the session is open.
+- With cloud speech in Settings › Voice, the microphone records each turn on this Mac and sends it once to your speech provider through Flash's core. A failed request shows a one-line error naming the provider's error code, never your words or key.
 
 ## States
 

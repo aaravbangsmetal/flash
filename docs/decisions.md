@@ -212,3 +212,17 @@ Format: **context**, **decision**, **consequences**.
   - Cloud credentials follow the same Keychain → core-memory rule as API keys.
   - A runaway frame feed can't grow memory or spend a live session's bandwidth.
   - The app side of the frame feed (P2.2) captures and sends within these limits.
+
+## D23. Voice owns cloud speech routing and the live media bridge
+
+- **Context:** P2.8's app half adds cloud speech-to-text and provider voices on top of the speech messages, and the live engines exchange `user.audio`, `audio` and optional `user.frame`. The Settings module can't import CoreBridge or Voice (`Package.swift` isn't its to change), and Voice must not call models or provider HTTP.
+- **Decision:**
+  - Settings › Voice owns the cloud fields and the Keychain keys under fixed accounts (`speech.transcribe`, `speech.synthesize`). `SpeechSelection` is a pure function from those settings and keys to the providers sent in `config.speech`; on-device Apple speech and system voices send neither. Model and voice ids are typed by the user, never a built-in list.
+  - `CoreSpeechRouter` in Voice matches one reply per request ID, drops late or unknown replies, and answers `unavailable` or `timedOut` safely. The coordinator builds it over `CoreClient` and routes `speech.transcript`/`speech.audio` back to it.
+  - Cloud speech-to-text records 16 kHz mono PCM16 per turn and sends one `speech.transcribe` when the pause detector ends the turn or at the protocol's 60-second limit. Provider voices split `say` into sentences and play `speech.audio` through the same `AVAudioPlayerNode` as system speech, so echo cancellation and the level tap cover them.
+  - Live engines (`openai_realtime`, `gemini_live`) stream microphone PCM16 at 24 kHz and 16 kHz as `user.audio` and turn local speech recognition off. `audio` events play through the same voice engine, `say` captions are not read twice, and returning to listening stops queued audio at once. Gemini Live's optional screen feed (off by default in Settings › Voice) captures the main display through ScreenCaptureKit at most once a second within the protocol's 1,024 px and 512 KiB limits.
+- **Consequences:**
+  - Keys travel only from the Keychain to the core in `config`; no provider HTTP code enters the app.
+  - Live-engine and provider-voice audio share Flash's echo-cancelled path and level bar (#32, #21).
+  - Live barge-in tuning, live engine audio quality and provider voice behaviour need a live session and are recorded as not run.
+  - No new dependencies.
