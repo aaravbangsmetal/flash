@@ -41,7 +41,9 @@ Settings › Look › **Answer with** picks how Flash answers:
 - **Screen:** written in the notch card, or next to its cursor when the answer is about something on screen.
 - **Both** (default).
 
-You can restyle anything Flash has put on screen by asking: "bigger", "make it red", "move that left", "close that", "pin that". "That" means whatever is under your pointer, or else the newest item. These requests run instantly, without the model.
+You can restyle anything Flash has put on screen (marks and on-screen text cards) by asking: "bigger", "smaller", "make it red" (any system colour), "move that", "move that left", "close that", "pin that" or "unpin that". "That" means whatever is under your pointer, or else the newest item. "Move that" moves it to the pointer; "move that left" (and right, up, down) moves it by one step. These requests run instantly, without the model, and still pass the safety gate.
+
+When the Accessibility text of the screen is empty or names only a window (a canvas, or an app that exposes nothing), Flash asks for one screenshot with `screen.shot` and sends it to a vision-capable model. The screenshot is untrusted like screen text, goes through the same gate, and is never logged. Codex and the live engines don't take screenshots this way.
 
 ## Control modes
 

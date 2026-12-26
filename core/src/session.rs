@@ -18,7 +18,9 @@ use crate::protocol::{
     Outbound, PROTOCOL_VERSION, ProviderError, ProviderErrorCode, SessionState, Settings,
     SpeechConfig, StepStatus, Target, ToolCall, base64_decoded_len,
 };
-use serde_json::Value;
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
+use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -28,6 +30,12 @@ type ModelLister = Arc<dyn Fn(&BrainConfig) -> Result<Vec<String>, EngineError> 
 
 /// Runs one cloud speech job off the core thread and returns its reply.
 type SpeechRunner = Arc<dyn Fn(SpeechJob) -> Outbound + Send + Sync>;
+
+/// Reads a `screen.shot` file into memory off the hot path (tests pass fixtures).
+type ImageLoader = Arc<dyn Fn(&str) -> Result<Vec<u8>, ()> + Send + Sync>;
+
+/// Largest screenshot the core attaches to a model request.
+const MAX_IMAGE_BYTES: usize = 5 * 1024 * 1024;
 
 /// How many finished steps the prompt shows the model.
 const MAX_RECENT_STEPS: usize = 12;
@@ -47,6 +55,14 @@ type Factory =
 struct PendingCall {
     call: ToolCall,
     label: String,
+}
+
+/// A `screen.read` result held while the screenshot it triggered runs.
+struct DeferredRead {
+    id: String,
+    ok: bool,
+    output: Value,
+    error: Option<String>,
 }
 
 pub struct Session {
@@ -92,6 +108,16 @@ pub struct Session {
     speech_runner: SpeechRunner,
     /// When the last accepted `user.frame` arrived, to cap the feed rate.
     last_frame: Option<Instant>,
+    /// Blocking image reader for `screen.shot` results; tests pass fixtures.
+    image_loader: ImageLoader,
+    /// A `screen.read` result waiting for its automatic screenshot.
+    deferred_read: Option<DeferredRead>,
+    /// At most one automatic screenshot per turn.
+    shot_taken: bool,
+    /// The screen text the last screenshot was taken for, and whether the
+    /// screen changed since, so the core captures only when it changed.
+    shot_for: Option<String>,
+    screen_dirty: bool,
 }
 
 impl Default for Session {
@@ -135,6 +161,11 @@ impl Session {
             models_lister: Arc::new(crate::engine::models::list_models),
             speech_runner: Arc::new(speech::run),
             last_frame: None,
+            image_loader: Arc::new(read_image_file),
+            deferred_read: None,
+            shot_taken: false,
+            shot_for: None,
+            screen_dirty: true,
         }
     }
 
@@ -162,6 +193,15 @@ impl Session {
         F: Fn(SpeechJob) -> Outbound + Send + Sync + 'static,
     {
         self.speech_runner = Arc::new(runner);
+    }
+
+    /// Replaces the screenshot reader. Tests pass fake image payloads so no
+    /// file or display is read.
+    pub fn set_image_loader<F>(&mut self, loader: F)
+    where
+        F: Fn(&str) -> Result<Vec<u8>, ()> + Send + Sync + 'static,
+    {
+        self.image_loader = Arc::new(loader);
     }
 
     /// Drains events that arrived since the last message: worker results and
@@ -347,6 +387,9 @@ impl Session {
         self.last_element = None;
         self.dropped.clear();
         self.last_frame = None;
+        self.deferred_read = None;
+        self.shot_for = None;
+        self.screen_dirty = true;
     }
 
     /// Runs one blocking job on a worker thread and wakes the core thread
@@ -555,6 +598,8 @@ impl Session {
         self.dropped.extend(self.confirms.drain().map(|(id, _)| id));
         self.pending_confirm = false;
         self.instant_text = None;
+        self.deferred_read = None;
+        self.shot_taken = false;
         self.turn_finished = true;
         let mut events = Vec::new();
         if self.say_open {
@@ -596,6 +641,8 @@ impl Session {
         self.say_open = false;
         self.turn_finished = false;
         self.model_running = false;
+        self.deferred_read = None;
+        self.shot_taken = false;
     }
 
     fn drop_engine(&mut self) {
@@ -871,6 +918,9 @@ impl Session {
                     label: pending.label,
                     status: StepStatus::Failed,
                 });
+                if pending.call.name == "screen.shot" {
+                    self.resolve_deferred_read();
+                }
                 continue;
             }
             let verdict = {
@@ -912,6 +962,9 @@ impl Session {
                         text: format!("I can't do that: {reason}."),
                         done: true,
                     });
+                    if pending.call.name == "screen.shot" {
+                        self.resolve_deferred_read();
+                    }
                 }
             }
         }
@@ -920,6 +973,11 @@ impl Session {
 
     fn dispatch(&mut self, pending: PendingCall) -> Vec<Outbound> {
         let id = pending.call.id.clone();
+        if pending.call.name == "screen.shot" {
+            self.shot_taken = true;
+        } else if !matches!(pending.call.name.as_str(), "screen.read") {
+            self.screen_dirty = true;
+        }
         self.labels.insert(id.clone(), pending.label.clone());
         self.call_names
             .insert(id.clone(), pending.call.name.clone());
@@ -980,25 +1038,164 @@ impl Session {
         } else {
             self.explain_failure(error.as_deref(), &output)
         };
-        self.notify_engine_result(&id, ok, output, error.clone());
+        let blocked = !explained.is_empty();
         let mut events = vec![Outbound::Step {
-            id,
+            id: id.clone(),
             label: label.clone(),
             status,
         }];
-        let blocked = !explained.is_empty();
         events.extend(explained);
+
+        if name.as_deref() == Some("screen.read")
+            && self.should_request_shot(ok, &output, error.as_deref())
+        {
+            events.extend(self.request_shot(id, ok, output, error));
+            return events;
+        }
+
+        if name.as_deref() == Some("screen.shot") {
+            self.finish_shot(&id, ok, output, error);
+            events.extend(self.dispatch_next());
+            events.extend(self.drain_engine());
+            events.extend(self.maybe_listen());
+            return events;
+        }
+
         if let Some(text) = self.instant_text.take()
             && !ok
             && !blocked
         {
+            self.notify_engine_result(&id, ok, output, error);
             events.extend(self.instant_fallback(&text, &label));
             return events;
         }
+        self.notify_engine_result(&id, ok, output, error);
         events.extend(self.dispatch_next());
         events.extend(self.drain_engine());
         events.extend(self.maybe_listen());
         events
+    }
+
+    /// True when a `screen.read` left too little for the model to act on and
+    /// a vision route should receive a screenshot, through the gate like any
+    /// other tool call. Canvases and apps that expose nothing read as just a
+    /// window or a header.
+    fn should_request_shot(&self, ok: bool, output: &Value, error: Option<&str>) -> bool {
+        let Some(brain) = self.brain.as_ref() else {
+            return false;
+        };
+        if !crate::engine::takes_image(brain.kind)
+            || self.engine.is_none()
+            || self.shot_taken
+            || self.deferred_read.is_some()
+        {
+            return false;
+        }
+        if !self.shell_tools.is_empty()
+            && !self.shell_tools.iter().any(|name| name == "screen.shot")
+        {
+            return false;
+        }
+        if !ok && error != Some("bad_message") {
+            return false;
+        }
+        if !screen_is_insufficient(ok, output) {
+            return false;
+        }
+        let key = if ok {
+            screen_text(output).unwrap_or_default()
+        } else {
+            String::new()
+        };
+        self.screen_dirty || self.shot_for.as_deref() != Some(key.as_str())
+    }
+
+    /// Holds the model's `screen.read` result and asks the shell for one
+    /// `screen.shot` through the queue, so the gate and step card see it.
+    fn request_shot(
+        &mut self,
+        id: String,
+        ok: bool,
+        output: Value,
+        error: Option<String>,
+    ) -> Vec<Outbound> {
+        self.deferred_read = Some(DeferredRead {
+            id,
+            ok,
+            output,
+            error,
+        });
+        self.next_id += 1;
+        let shot_id = format!("shot{}", self.next_id);
+        self.queue.push_back(PendingCall {
+            call: ToolCall {
+                id: shot_id,
+                name: "screen.shot".into(),
+                args: json!({}),
+            },
+            label: "Look at the screen".into(),
+        });
+        self.dispatch_next()
+    }
+
+    fn resolve_deferred_read(&mut self) {
+        if let Some(deferred) = self.deferred_read.take() {
+            self.notify_engine_result(&deferred.id, deferred.ok, deferred.output, deferred.error);
+        }
+    }
+
+    /// Turns a `screen.shot` result into an image tool result. A screenshot
+    /// that was requested by the core resolves the deferred `screen.read`;
+    /// one the model asked for directly gets the image on its own result.
+    fn finish_shot(&mut self, id: &str, ok: bool, output: Value, error: Option<String>) {
+        let vision = self
+            .brain
+            .as_ref()
+            .is_some_and(|brain| crate::engine::takes_image(brain.kind));
+        let image = if ok && vision {
+            self.load_shot_image(&output)
+        } else {
+            None
+        };
+        if let Some(deferred) = self.deferred_read.take() {
+            if let Some((media_type, data)) = image {
+                let combined = combined_screen_output(&deferred, &media_type, &data);
+                self.shot_for = Some(screen_text(&deferred.output).unwrap_or_default());
+                self.screen_dirty = false;
+                self.notify_engine_result(&deferred.id, true, combined, None);
+            } else {
+                self.notify_engine_result(
+                    &deferred.id,
+                    deferred.ok,
+                    deferred.output,
+                    deferred.error,
+                );
+            }
+            return;
+        }
+        if let Some((media_type, data)) = image {
+            self.shot_for = self.screen.clone();
+            self.screen_dirty = false;
+            let attached = json!({
+                "text": "Screenshot of the display attached.",
+                "screenshot": { "media_type": media_type, "data": data },
+            });
+            self.notify_engine_result(id, true, attached, None);
+        } else {
+            self.notify_engine_result(id, ok, output, error);
+        }
+    }
+
+    fn load_shot_image(&self, output: &Value) -> Option<(String, String)> {
+        let path = output.get("path")?.as_str()?.trim();
+        if path.is_empty() {
+            return None;
+        }
+        let bytes = (self.image_loader)(path).ok()?;
+        if bytes.is_empty() || bytes.len() > MAX_IMAGE_BYTES {
+            return None;
+        }
+        Some(("image/png".to_owned(), BASE64.encode(bytes)))
     }
 
     /// A failed instant call hands the words to the model, which may know
@@ -1132,6 +1329,61 @@ impl Session {
 
 fn error_event(code: ErrorCode, message: String) -> Outbound {
     Outbound::Error { code, message }
+}
+
+/// Reads a screenshot file through the same limits as the request path. A
+/// relative path or an oversized file is ignored, never attached.
+fn read_image_file(path: &str) -> Result<Vec<u8>, ()> {
+    let path = std::path::Path::new(path);
+    if !path.is_absolute() {
+        return Err(());
+    }
+    let metadata = std::fs::metadata(path).map_err(|_| ())?;
+    if !metadata.is_file() || metadata.len() == 0 || metadata.len() > MAX_IMAGE_BYTES as u64 {
+        return Err(());
+    }
+    let bytes = std::fs::read(path).map_err(|_| ())?;
+    if bytes.is_empty() || bytes.len() > MAX_IMAGE_BYTES {
+        return Err(());
+    }
+    Ok(bytes)
+}
+
+/// True when a `screen.read` has no element the model can name: empty text,
+/// only an app header, or only a window frame (as canvases expose).
+fn screen_is_insufficient(ok: bool, output: &Value) -> bool {
+    if !ok {
+        return true;
+    }
+    let Some(text) = screen_text(output) else {
+        return true;
+    };
+    !text.lines().any(has_content_element)
+}
+
+fn has_content_element(line: &str) -> bool {
+    let Some(rest) = line.strip_prefix('#') else {
+        return false;
+    };
+    let digits = rest.chars().take_while(char::is_ascii_digit).count();
+    if digits == 0 {
+        return false;
+    }
+    let role = rest[digits..].split_whitespace().next().unwrap_or("");
+    !role.is_empty() && role != "window"
+}
+
+fn combined_screen_output(deferred: &DeferredRead, media_type: &str, data: &str) -> Value {
+    let text = screen_text(&deferred.output)
+        .filter(|text| !text.trim().is_empty())
+        .unwrap_or_else(|| "The screen had no readable Accessibility text.".to_owned());
+    let text = format!(
+        "{text}\nA screenshot of the display is attached because the Accessibility text was insufficient."
+    );
+    json!({
+        "text": text,
+        "screenshot": { "media_type": media_type, "data": data },
+    })
 }
 
 /// Trimmed, unique model ids sorted case-insensitively, as the app shows them.
@@ -2048,7 +2300,7 @@ mod tests {
         let result = session.handle(Inbound::ToolResult {
             id: "call_read".into(),
             ok: true,
-            output: json!({"text": "#1 window Notes"}),
+            output: json!({"text": "#1 window Notes\n#2 button Done"}),
             error: None,
         });
         assert!(result.iter().any(|event| matches!(
@@ -2069,7 +2321,10 @@ mod tests {
         });
         let state = state.lock().expect("lock");
         let turn = state.turns.last().expect("turn");
-        assert_eq!(turn.context.screen.as_deref(), Some("#1 window Notes"));
+        assert_eq!(
+            turn.context.screen.as_deref(),
+            Some("#1 window Notes\n#2 button Done")
+        );
         assert_eq!(
             turn.context.recent_steps,
             vec![RecentStep {

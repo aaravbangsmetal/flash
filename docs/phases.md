@@ -99,8 +99,8 @@ After this phase, Flash works end to end on a Mac: you tap ⌃⌥, ask, and it d
 - [x] **P2.2 Gemini Live engine**, including an optional low-rate screen frame feed.
 - [x] **P2.3 Codex route.** Start and keep the user's installed `codex` warm, and map its events to steps and tool calls.
 - [x] **P2.4 Gemini API and cloud adapters** (Bedrock, Vertex, Azure OpenAI).
-- [ ] **P2.5 Vision fallback and takeover mode.** `screen.shot` targeting, `ui.drag`, and stopping on any user input.
-- [ ] **P2.6 Restyle by voice.** Instant "bigger", "make it red", "move that" and "pin that" for marks and cards.
+- [x] **P2.5 Vision fallback and takeover mode.** `screen.shot` targeting, `ui.drag`, and stopping on any user input.
+- [x] **P2.6 Restyle by voice.** Instant "bigger", "make it red", "move that" and "pin that" for marks and cards.
 - [ ] **P2.7 Speed run.** Time every route from key-up to first action to done, and record the results in `docs/evidence.md`.
 - [ ] **P2.8 More voices.** A cloud or local speech-to-text option and a voice provider option.
 - [ ] **P2.9 Auto-update** (requires a decision on the dependency) and signed, notarised releases.

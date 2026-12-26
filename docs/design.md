@@ -62,7 +62,7 @@ It drops below the notch only when there is text to show. The rule is a pure fun
 
 - **Marks:** arrow, circle, box, highlight and text. Their stroke widths and sizes are tokens, and their colours are system colours. Arrows have a filled head. Strokes and text sit on a soft halo in the window background colour (`marks.haloWidth`, `marks.haloOpacity`) so they read on busy content.
 - **Lifetime:** marks fade after `marks.lifetime` unless they're pinned.
-- **Restyling:** "bigger", "make it red" or "move that left" edit marks in place.
+- **Restyling:** "bigger", "smaller", "make it red", "move that left" or "pin that" edit marks and on-screen cards in place. Relative moves use `marks.moveStep`; "that" is the item under the pointer, else the newest item.
 - **Answers near the cursor:** a glass card with text-style sizes `s`, `m`, `l` or `xl`. It's measured and placed below and to the right of its anchor, moving left or above when there's no room, and always stays inside the visible frame.
 - **Confirmations at the target:** a glass card `confirm.cardWidth` wide, `confirm.targetGap` below the target (above it near the bottom of the screen), kept `confirm.screenInset` from every edge. It never changes size or opacity.
 
@@ -135,6 +135,7 @@ Phase 0 creates `Design/Tokens.swift` with the tokens below. Add new tokens here
 | `cursor.shadowRadius`, `cursor.shadowOffset`, `cursor.shadowOpacity` | Pointer shadow |
 | `cursor.rippleFillOpacity` | Faint dark fill inside the click ripple |
 | `marks.haloWidth`, `marks.haloOpacity` | Halo under mark strokes and text |
+| `marks.moveStep` | Distance a relative "move that left/right/up/down" shifts a mark or card |
 
 ## Evidence for UI changes
 

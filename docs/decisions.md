@@ -326,3 +326,28 @@ Format: **context**, **decision**, **consequences**.
   - Cloud speech-to-text and provider voices work end to end in the core; the app half (G3) and P2.8's audit remain.
   - Only OpenAI-compatible audio endpoints are supported for now; other provider kinds answer `unsupported`/`bad_request` through validation.
   - Live provider calls need keys and are recorded as not run.
+
+## D32. Restyle by voice resolves "that" in the app
+
+- **Context:** P2.6 requires spoken restyling of marks and on-screen cards to run from the catalog without a model, for both `draw.edit` and `draw.erase`, while the safety gate stays in charge. The core cannot see the pointer or the overlay items.
+- **Decision:**
+  - `InstantRule` gains `Choice` so phrases such as `make it <system colour>` match from the catalog's colour list, and `draw.edit` / `draw.erase` carry the restyle phrasings (`bigger`, `make it red`, `move that`, `move that left`, `close that`, `pin that`, and their `it`/`that` forms).
+  - Those rules emit the existing tools with `id: "that"` and optional `draw.edit` fields: `color`, `sizeStep` (±1), `move` (`left`/`right`/`up`/`down`/`pointer`) and `pinned`. `OverlayEdit` in the shared interfaces carries the same fields; `OverlayPresenting` gains `edit(_:)` with a default that forwards plain style edits.
+  - The app resolves `"that"` to the mark or card whose hit bounds contain the user's pointer, else the newest active item, using pure `OverlayContents.targetID` / `edit` / `eraseTarget` logic that tests drive directly. Relative moves use the new `marks.moveStep` token (48 pt); size steps follow `TextSize.allCases`.
+  - The instant calls still go through `Session::dispatch_next` and `gate::check_with`, so a blocked app denies them like any other `draw.*` step.
+- **Consequences:**
+  - "bigger", "make it red", "move that left", "close that" and "pin that" run in microseconds with no model build, for marks and on-screen cards.
+  - The pointer hit test for text uses the token-based card box and mark geometry, not a separate measured layer; a live pointer check is part of the P1.7 runbook.
+  - `docs/protocol.md` documents the optional `draw.edit` fields; the C ABI and message types are unchanged.
+
+## D33. Vision fallback sends one screenshot through the gate
+
+- **Context:** P2.5's core half: when `screen.read` returns no elements or only a window, or the app exposes nothing (canvases), the model needs pixels; the core cannot see the screen, and screenshots must remain untrusted and gated.
+- **Decision:**
+  - After a `screen.read` result that is insufficient (`ok` with no non-window element lines, or `bad_message` for no window), and only on routes whose text engine can carry an image (`OpenAI-compatible`, `Anthropic`, `Gemini`, `Bedrock`, `Vertex`, `Azure OpenAI`; not Codex or live engines), the session queues one `screen.shot` call with `{}` through the normal queue, step card and safety gate. The model's `screen.read` result is held while the shot runs.
+  - The automatic shot runs at most once per turn and only when the screen changed since the last shot (any non-read tool call dirties it). The `screen.shot` result's temp file is read through an injectable loader capped at 5 MiB; its base64 is attached under the tool result output's `screenshot` key (`media_type`, `data`) and stripped from the text the model reads. Providers render it natively: OpenAI-compatible and Azure as an `image_url` user message, Anthropic as an `image` block, Gemini and Vertex as `inlineData`, Bedrock inside the `toolResult` content.
+  - A model-requested `screen.shot` keeps its `display`/`region` args, gets the same image attachment on vision routes, and never logs the image. `prompt::tool_image` / `without_screenshot` keep base64 out of text and `Debug`.
+- **Consequences:**
+  - Recorded-fixture tests cover empty vs readable screens, non-vision routes, targeted shots, a failed file read, and each provider's request body with fake image bytes; no network or display is touched.
+  - Screenshotting is skipped when the shell doesn't implement `screen.shot`, when the route can't carry images, and on unchanged screens after one shot in a session.
+  - Screenshots still need the app's Screen Recording permission; a missing permission surfaces through the existing `permission_missing` explanation.

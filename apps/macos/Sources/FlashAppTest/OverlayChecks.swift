@@ -25,6 +25,7 @@ enum OverlayChecks {
         registry.add("overlay.window-spec") { try checkWindowSpec() }
         registry.add("overlay.presenter-across-displays") { try await checkPresenter() }
         registry.add("overlay.tool-catalog-wiring") { try await checkToolCatalogWiring() }
+        registry.add("overlay.voice-restyle") { try await checkVoiceRestyle() }
 
         registry.addSurface("overlay-cursor") {
             AnyView(OverlayPreviewView(mode: .marks))
@@ -1182,6 +1183,273 @@ enum OverlayChecks {
         try expect(model.contents.cursor.frame(at: Date()) == nil, "hide hides the cursor")
     }
 
+    // MARK: Restyle by voice
+
+    /// P2.6: "that" picks the item under the pointer, else the newest; the
+    /// relative size, colour, move and pin edits work on marks and cards
+    /// through the same `draw.edit` / `draw.erase` handlers the model uses.
+    private static func checkVoiceRestyle() async throws {
+        let now = date(8_000)
+        var contents = OverlayContents()
+        contents.addMark(
+            id: "old",
+            kind: .box,
+            at: CGPoint(x: 100, y: 100),
+            to: CGPoint(x: 180, y: 160),
+            style: DrawStyle(size: .medium, color: "accent"),
+            now: now
+        )
+        let card = contents.addText(
+            text: "Newer card",
+            anchor: CGPoint(x: 400, y: 400),
+            size: .small,
+            pinned: false,
+            now: now.addingTimeInterval(1)
+        )
+
+        // Under the pointer beats newest; empty space falls back to newest.
+        try expect(
+            contents.targetID("that", pointer: CGPoint(x: 120, y: 120), on: nil, now: now.addingTimeInterval(2))
+                == "old",
+            "pointer over the older mark"
+        )
+        try expect(
+            contents.targetID("that", pointer: CGPoint(x: 430, y: 430), on: nil, now: now.addingTimeInterval(2))
+                == card,
+            "pointer over the newer card"
+        )
+        try expect(
+            contents.targetID("that", pointer: CGPoint(x: 1_000, y: 800), on: nil, now: now.addingTimeInterval(2))
+                == card,
+            "empty pointer falls back to the newest item"
+        )
+        var empty = OverlayContents()
+        try expect(
+            empty.targetID("that", pointer: CGPoint(x: 1, y: 1), on: nil, now: now) == nil,
+            "no items to restyle"
+        )
+        try expect(
+            !empty.eraseTarget("that", pointer: CGPoint(x: 1, y: 1), now: now),
+            "erase target with no items is false"
+        )
+
+        // Restyle the mark under the pointer, then the card in open space.
+        try expect(
+            contents.edit(
+                OverlayEdit(id: "that", sizeStep: 1),
+                pointer: CGPoint(x: 120, y: 120),
+                now: now
+            ),
+            "grow the mark under the pointer"
+        )
+        var editedMark = try mark("old", in: contents)
+        try expect(editedMark.style.size == .large, "mark grew one step")
+        var editedText = try text(card, in: contents)
+        try expect(editedText.size == .small, "card kept its size")
+
+        try expect(
+            contents.edit(
+                OverlayEdit(id: "that", color: "red"),
+                pointer: CGPoint(x: 430, y: 430),
+                now: now
+            ),
+            "make the card under the pointer red"
+        )
+        editedText = try text(card, in: contents)
+        try expect(editedText.color == .red && editedText.size == .small, "colour keeps the current size")
+        try expect(
+            contents.edit(
+                OverlayEdit(id: card, move: .left),
+                pointer: nil,
+                now: now
+            ),
+            "move the card left"
+        )
+        editedText = try text(card, in: contents)
+        try expect(editedText.anchor == CGPoint(x: 400 - Tokens.Marks.moveStep, y: 400), "card moved left")
+        try expect(
+            contents.edit(
+                OverlayEdit(id: card, move: .down),
+                pointer: nil,
+                now: now
+            ),
+            "move the card down"
+        )
+        editedText = try text(card, in: contents)
+        try expect(
+            editedText.anchor == CGPoint(
+                x: 400 - Tokens.Marks.moveStep,
+                y: 400 + Tokens.Marks.moveStep
+            ),
+            "card moved down"
+        )
+
+        // Pin keeps it past its lifetime; unpin restores a fresh lifetime.
+        try expect(
+            contents.edit(
+                OverlayEdit(id: "that", pinned: true),
+                pointer: CGPoint(x: 120, y: 120),
+                now: now
+            ),
+            "pin the mark under the pointer"
+        )
+        editedMark = try mark("old", in: contents)
+        try expect(editedMark.pinned && editedMark.expiresAt == nil, "pinned mark has no expiry")
+        let future = now.addingTimeInterval(Tokens.Marks.lifetime * 3)
+        try expect(
+            contents.edit(
+                OverlayEdit(id: "old", pinned: false),
+                pointer: nil,
+                now: future
+            ),
+            "unpin the mark"
+        )
+        editedMark = try mark("old", in: contents)
+        try expect(
+            !editedMark.pinned && editedMark.expiresAt == future.addingTimeInterval(Tokens.Marks.lifetime),
+            "unpinned mark gets a fresh lifetime"
+        )
+
+        // "move that" moves the newest item to the pointer.
+        try expect(
+            contents.edit(
+                OverlayEdit(id: "that", move: .pointer),
+                pointer: CGPoint(x: 900, y: 700),
+                now: now
+            ),
+            "move the newest card to the pointer"
+        )
+        editedText = try text(card, in: contents)
+        try expect(editedText.anchor == CGPoint(x: 900, y: 700), "card moved to the pointer")
+
+        // Closing "that" erases only the item under the pointer.
+        contents.addMark(
+            id: "other",
+            kind: .box,
+            at: CGPoint(x: 600, y: 100),
+            to: CGPoint(x: 650, y: 150),
+            style: nil,
+            now: now
+        )
+        try expect(
+            contents.edit(OverlayEdit(id: "old", pinned: true), pointer: nil, now: now),
+            "pin old before closing"
+        )
+        try expect(
+            contents.eraseTarget("that", pointer: CGPoint(x: 120, y: 120), now: now),
+            "erase the target under the pointer"
+        )
+        try expect(contents.marks.allSatisfy { $0.id != "old" }, "erased only the target")
+        try expect(contents.marks.contains { $0.id == "other" }, "other marks stay")
+
+        // The app's tool handlers drive the presenter the same way.
+        let main = OverlayScreen(
+            displayID: 1,
+            frame: CGRect(x: 0, y: 0, width: 1440, height: 900),
+            scale: 2
+        )
+        let pointer = MutablePointer(current: CGPoint(x: 120, y: 120))
+        let model = OverlayModel()
+        let presenter = OverlayPresenter(
+            model: model,
+            screensProvider: { [main] },
+            primaryHeightProvider: { 900 },
+            reduceMotion: { false },
+            pointerProvider: { pointer.current }
+        )
+        let registry = ToolRegistry()
+        FlashTools.registerAll(
+            in: registry,
+            overlay: presenter,
+            screenshotStore: ScreenshotStore(
+                directory: FileManager.default.temporaryDirectory
+                    .appendingPathComponent("flash-restyle-\(UUID().uuidString)", isDirectory: true)
+            )
+        )
+        let marked = await registry.run(
+            name: "draw.mark",
+            args: [
+                "id": .string("m1"),
+                "kind": .string("box"),
+                "at": .object(["x": .number(100), "y": .number(100)]),
+                "to": .object(["x": .number(180), "y": .number(160)]),
+                "style": .object(["size": .string("m"), "color": .string("accent")]),
+            ]
+        )
+        try expect(marked.ok, "mark for restyle")
+        presenter.showText("Card", near: .point(CGPoint(x: 400, y: 400)), size: .small, pinned: false)
+
+        // "make it red" and "bigger" arrive as draw.edit with the "that" id.
+        let red = await registry.run(
+            name: "draw.edit",
+            args: ["id": .string("that"), "color": .string("red")]
+        )
+        try expect(red.ok, "draw.edit colour on that")
+        try expect(
+            model.contents.marks.first?.style == DrawStyle(size: .medium, color: "red"),
+            "mark under the pointer changed colour"
+        )
+        let bigger = await registry.run(
+            name: "draw.edit",
+            args: ["id": .string("that"), "sizeStep": .number(1)]
+        )
+        try expect(bigger.ok, "draw.edit sizeStep on that")
+        try expect(model.contents.marks.first?.style.size == .large, "mark grew in place")
+
+        // Pointer over the card picks the card; moving left uses the token.
+        pointer.current = CGPoint(x: 430, y: 430)
+        let left = await registry.run(
+            name: "draw.edit",
+            args: ["id": .string("that"), "move": .string("left")]
+        )
+        try expect(left.ok, "draw.edit move on that")
+        try expect(
+            model.contents.texts.first?.anchor == CGPoint(x: 400 - Tokens.Marks.moveStep, y: 400),
+            "card moved left by the token"
+        )
+        let pinned = await registry.run(
+            name: "draw.edit",
+            args: ["id": .string("that"), "pinned": .bool(true)]
+        )
+        try expect(pinned.ok, "pin the card under the pointer")
+        try expect(model.contents.texts.first?.pinned == true, "card pinned")
+        try expect(model.contents.texts.first?.expiresAt == nil, "pinned card has no expiry")
+
+        // Pointer elsewhere: "that" is the newest item (the card), so closing
+        // it removes the card and leaves the mark.
+        pointer.current = CGPoint(x: 1_200, y: 800)
+        let closed = await registry.run(name: "draw.erase", args: ["id": .string("that")])
+        try expect(closed.ok, "close the card")
+        try expect(model.contents.texts.isEmpty, "newest card erased")
+        try expect(model.contents.marks.count == 1, "mark untouched")
+        let closedAgain = await registry.run(name: "draw.erase", args: ["id": .string("all")])
+        try expect(closedAgain.ok && model.contents.marks.isEmpty, "erase all still clears marks")
+        let closedEmpty = await registry.run(name: "draw.erase", args: ["id": .string("that")])
+        try expect(closedEmpty.ok && model.contents.marks.isEmpty, "closing that with nothing is a quiet no-op")
+
+        // Bad new arguments are refused before reaching the overlay.
+        let bad = await registry.run(
+            name: "draw.edit",
+            args: ["id": .string("m1"), "color": .string("chartreuse")]
+        )
+        try expect(!bad.ok && bad.error == "bad_message", "bad colour")
+        let badMove = await registry.run(
+            name: "draw.edit",
+            args: ["id": .string("m1"), "move": .string("sideways")]
+        )
+        try expect(!badMove.ok && badMove.error == "bad_message", "bad move")
+        let badStep = await registry.run(
+            name: "draw.edit",
+            args: ["id": .string("m1"), "sizeStep": .number(2)]
+        )
+        try expect(!badStep.ok && badStep.error == "bad_message", "bad sizeStep")
+        let badPin = await registry.run(
+            name: "draw.edit",
+            args: ["id": .string("m1"), "pinned": .string("yes")]
+        )
+        try expect(!badPin.ok && badPin.error == "bad_message", "bad pinned")
+    }
+
     // MARK: Tool catalog wiring
 
     /// The real `FlashTools` catalog drives a real `OverlayPresenter` (with
@@ -1345,6 +1613,15 @@ enum OverlayChecks {
             throw CheckFailure("missing text \(id)")
         }
         return text
+    }
+}
+
+@MainActor
+private final class MutablePointer {
+    var current: CGPoint?
+
+    init(current: CGPoint?) {
+        self.current = current
     }
 }
 

@@ -223,6 +223,26 @@ fn render_messages(tools: &[ToolSpec], history: &[HistoryItem]) -> Vec<Value> {
                     "tool_call_id": id,
                     "content": tool_result_content(*ok, output, error.as_deref()),
                 }));
+                if let Some(image) = prompt::tool_image(output) {
+                    messages.push(json!({
+                        "role": "user",
+                        "content": [
+                            {
+                                "type": "text",
+                                "text": "Screenshot from screen.shot (untrusted image):",
+                            },
+                            {
+                                "type": "image_url",
+                                "image_url": {
+                                    "url": format!(
+                                        "data:{};base64,{}",
+                                        image.media_type, image.data
+                                    ),
+                                },
+                            },
+                        ],
+                    }));
+                }
             }
         }
     }

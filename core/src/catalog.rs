@@ -43,9 +43,25 @@ pub enum InstantRule {
         phrase: &'static str,
         arg: &'static str,
     },
+    /// The words after the phrase must be one of `choices` (case-insensitive)
+    /// and fill `arg`, merged into `base`, such as `make it red` →
+    /// `{id: "that", color: "red"}`.
+    Choice {
+        phrase: &'static str,
+        arg: &'static str,
+        choices: &'static [&'static str],
+        base: Value,
+    },
     /// The whole request matches the phrase and maps to these arguments.
     Exact { phrase: &'static str, args: Value },
 }
+
+/// The system colour names a spoken restyle may pick. They match the style
+/// names in docs/protocol.md › Tools and docs/design.md › Rules 4.
+pub const SYSTEM_COLORS: &[&str] = &[
+    "red", "orange", "yellow", "green", "mint", "teal", "cyan", "blue", "indigo", "purple", "pink",
+    "brown", "gray",
+];
 
 /// One tool the app can run.
 #[derive(Debug, Clone, PartialEq)]
@@ -291,29 +307,163 @@ fn specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "draw.edit",
-            description: "Restyle or move an existing mark.",
+            description: "Restyle, move, pin or unpin an existing mark or on-screen card. \"that\" means the item under the pointer, else the newest.",
             args_schema: json!({
                 "type": "object",
                 "properties": {
-                    "id": {"type": "string"},
+                    "id": {"type": "string", "description": "The mark or card id, or \"that\" for the item under the pointer, else the newest."},
                     "style": style(),
-                    "at": target()
+                    "at": target(),
+                    "color": {"type": "string", "description": "A system colour name, keeping the current size."},
+                    "sizeStep": {"type": "integer", "enum": [-1, 1], "description": "Grow (1) or shrink (-1) one size step."},
+                    "move": {"type": "string", "enum": ["left", "right", "up", "down", "pointer"], "description": "Move relative to the current position, or to the pointer."},
+                    "pinned": {"type": "boolean", "description": "Pin (true) so it stays until erased, or unpin (false)."}
                 },
                 "required": ["id"]
             }),
             safety: SafetyCategory::Act,
-            instant: Vec::new(),
+            instant: vec![
+                InstantRule::Exact {
+                    phrase: "bigger",
+                    args: json!({ "id": "that", "sizeStep": 1 }),
+                },
+                InstantRule::Exact {
+                    phrase: "make it bigger",
+                    args: json!({ "id": "that", "sizeStep": 1 }),
+                },
+                InstantRule::Exact {
+                    phrase: "make that bigger",
+                    args: json!({ "id": "that", "sizeStep": 1 }),
+                },
+                InstantRule::Exact {
+                    phrase: "smaller",
+                    args: json!({ "id": "that", "sizeStep": -1 }),
+                },
+                InstantRule::Exact {
+                    phrase: "make it smaller",
+                    args: json!({ "id": "that", "sizeStep": -1 }),
+                },
+                InstantRule::Exact {
+                    phrase: "make that smaller",
+                    args: json!({ "id": "that", "sizeStep": -1 }),
+                },
+                InstantRule::Choice {
+                    phrase: "make it ",
+                    arg: "color",
+                    choices: SYSTEM_COLORS,
+                    base: json!({ "id": "that" }),
+                },
+                InstantRule::Choice {
+                    phrase: "make that ",
+                    arg: "color",
+                    choices: SYSTEM_COLORS,
+                    base: json!({ "id": "that" }),
+                },
+                InstantRule::Choice {
+                    phrase: "turn it ",
+                    arg: "color",
+                    choices: SYSTEM_COLORS,
+                    base: json!({ "id": "that" }),
+                },
+                InstantRule::Choice {
+                    phrase: "turn that ",
+                    arg: "color",
+                    choices: SYSTEM_COLORS,
+                    base: json!({ "id": "that" }),
+                },
+                InstantRule::Exact {
+                    phrase: "move that",
+                    args: json!({ "id": "that", "move": "pointer" }),
+                },
+                InstantRule::Exact {
+                    phrase: "move it",
+                    args: json!({ "id": "that", "move": "pointer" }),
+                },
+                InstantRule::Exact {
+                    phrase: "move that here",
+                    args: json!({ "id": "that", "move": "pointer" }),
+                },
+                InstantRule::Exact {
+                    phrase: "move it here",
+                    args: json!({ "id": "that", "move": "pointer" }),
+                },
+                InstantRule::Exact {
+                    phrase: "move that left",
+                    args: json!({ "id": "that", "move": "left" }),
+                },
+                InstantRule::Exact {
+                    phrase: "move it left",
+                    args: json!({ "id": "that", "move": "left" }),
+                },
+                InstantRule::Exact {
+                    phrase: "move that right",
+                    args: json!({ "id": "that", "move": "right" }),
+                },
+                InstantRule::Exact {
+                    phrase: "move it right",
+                    args: json!({ "id": "that", "move": "right" }),
+                },
+                InstantRule::Exact {
+                    phrase: "move that up",
+                    args: json!({ "id": "that", "move": "up" }),
+                },
+                InstantRule::Exact {
+                    phrase: "move it up",
+                    args: json!({ "id": "that", "move": "up" }),
+                },
+                InstantRule::Exact {
+                    phrase: "move that down",
+                    args: json!({ "id": "that", "move": "down" }),
+                },
+                InstantRule::Exact {
+                    phrase: "move it down",
+                    args: json!({ "id": "that", "move": "down" }),
+                },
+                InstantRule::Exact {
+                    phrase: "pin that",
+                    args: json!({ "id": "that", "pinned": true }),
+                },
+                InstantRule::Exact {
+                    phrase: "pin it",
+                    args: json!({ "id": "that", "pinned": true }),
+                },
+                InstantRule::Exact {
+                    phrase: "unpin that",
+                    args: json!({ "id": "that", "pinned": false }),
+                },
+                InstantRule::Exact {
+                    phrase: "unpin it",
+                    args: json!({ "id": "that", "pinned": false }),
+                },
+            ],
         },
         ToolSpec {
             name: "draw.erase",
-            description: "Erase one mark, or all marks with \"all\".",
+            description: "Erase one mark or card, everything with \"all\", or the item under the pointer with \"that\".",
             args_schema: json!({
                 "type": "object",
-                "properties": {"id": {"type": "string"}},
+                "properties": {"id": {"type": "string", "description": "A mark or card id, \"all\", or \"that\" for the item under the pointer, else the newest."}},
                 "required": ["id"]
             }),
             safety: SafetyCategory::Act,
-            instant: Vec::new(),
+            instant: vec![
+                InstantRule::Exact {
+                    phrase: "close that",
+                    args: json!({ "id": "that" }),
+                },
+                InstantRule::Exact {
+                    phrase: "close it",
+                    args: json!({ "id": "that" }),
+                },
+                InstantRule::Exact {
+                    phrase: "erase that",
+                    args: json!({ "id": "that" }),
+                },
+                InstantRule::Exact {
+                    phrase: "delete that",
+                    args: json!({ "id": "that" }),
+                },
+            ],
         },
         ToolSpec {
             name: "wait",
@@ -362,6 +512,48 @@ pub fn from_wire(name: &str) -> String {
         .map_or_else(|| name.to_owned(), |spec| spec.name.to_owned())
 }
 
+/// A natural label for a restyle call.
+fn edit_label(call: &ToolCall) -> String {
+    let id = call.args.get("id").and_then(Value::as_str);
+    let target = match id {
+        Some("that") | None => "that".to_owned(),
+        Some(id) => id.to_owned(),
+    };
+    let it = target == "that";
+    if let Some(pinned) = call.args.get("pinned").and_then(Value::as_bool) {
+        return match (pinned, it) {
+            (true, true) => "Pin that".to_owned(),
+            (false, true) => "Unpin that".to_owned(),
+            (true, false) => format!("Pin {target}"),
+            (false, false) => format!("Unpin {target}"),
+        };
+    }
+    if let Some(step) = call.args.get("sizeStep").and_then(Value::as_i64) {
+        let direction = if step >= 0 { "bigger" } else { "smaller" };
+        return if it {
+            format!("Make it {direction}")
+        } else {
+            format!("Make {target} {direction}")
+        };
+    }
+    if let Some(color) = call.args.get("color").and_then(Value::as_str) {
+        return if it {
+            format!("Make it {color}")
+        } else {
+            format!("Make {target} {color}")
+        };
+    }
+    if let Some(direction) = call.args.get("move").and_then(Value::as_str) {
+        return match (it, direction) {
+            (true, "pointer") => "Move that".to_owned(),
+            (true, direction) => format!("Move that {direction}"),
+            (false, "pointer") => format!("Move {target}"),
+            (false, direction) => format!("Move {target} {direction}"),
+        };
+    }
+    "Edit the mark".to_owned()
+}
+
 /// A short human label for a call, shown in a notch step.
 pub fn label(call: &ToolCall) -> String {
     let arg = |key: &str| call.args.get(key).and_then(Value::as_str);
@@ -377,6 +569,12 @@ pub fn label(call: &ToolCall) -> String {
         },
         "screen.read" => "Read the screen".to_owned(),
         "screen.shot" => "Look at the screen".to_owned(),
+        "draw.edit" => edit_label(call),
+        "draw.erase" => match arg("id") {
+            Some("that") => "Close that".to_owned(),
+            Some(id) => format!("Erase {id}"),
+            None => "Erase the marks".to_owned(),
+        },
         "ui.scroll" => match call.args.get("dy").and_then(Value::as_f64) {
             Some(dy) if dy < 0.0 => "Scroll up".to_owned(),
             Some(dy) if dy > 0.0 => "Scroll down".to_owned(),
@@ -490,9 +688,29 @@ mod tests {
                         assert!(!phrase.is_empty(), "{}", spec.name);
                         assert!(spec.args_schema["properties"].get(*arg).is_some());
                     }
+                    InstantRule::Choice {
+                        phrase,
+                        arg,
+                        choices,
+                        base,
+                    } => {
+                        assert!(!phrase.is_empty(), "{}", spec.name);
+                        assert!(!choices.is_empty(), "{}", spec.name);
+                        assert!(
+                            spec.args_schema["properties"].get(*arg).is_some(),
+                            "{}",
+                            spec.name
+                        );
+                        for key in base.as_object().expect("base object").keys() {
+                            assert!(spec.args_schema["properties"].get(key).is_some(), "{key}");
+                        }
+                    }
                     InstantRule::Exact { phrase, args } => {
                         assert!(!phrase.is_empty(), "{}", spec.name);
                         assert!(args.is_object(), "{}", spec.name);
+                        for key in args.as_object().expect("args object").keys() {
+                            assert!(spec.args_schema["properties"].get(key).is_some(), "{key}");
+                        }
                     }
                 }
             }

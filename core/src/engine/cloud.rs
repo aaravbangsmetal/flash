@@ -381,17 +381,36 @@ fn bedrock_body(tools: &[ToolSpec], history: &[HistoryItem]) -> Value {
                 ok,
                 output,
                 error,
-            } => push_message(
-                &mut messages,
-                "user",
-                vec![json!({
-                    "toolResult": {
-                        "toolUseId": id,
-                        "content": [{"text": tool_result_content(*ok, output, error.as_deref())}],
-                        "status": if *ok { "success" } else { "error" },
-                    }
-                })],
-            ),
+            } => {
+                let mut content = vec![json!({
+                    "text": tool_result_content(*ok, output, error.as_deref())
+                })];
+                if let Some(image) = prompt::tool_image(output) {
+                    let format = match image.media_type.as_str() {
+                        "image/jpeg" => "jpeg",
+                        "image/gif" => "gif",
+                        "image/webp" => "webp",
+                        _ => "png",
+                    };
+                    content.push(json!({
+                        "image": {
+                            "format": format,
+                            "source": {"bytes": image.data},
+                        }
+                    }));
+                }
+                push_message(
+                    &mut messages,
+                    "user",
+                    vec![json!({
+                        "toolResult": {
+                            "toolUseId": id,
+                            "content": content,
+                            "status": if *ok { "success" } else { "error" },
+                        }
+                    })],
+                );
+            }
         }
     }
     let mut body = Map::new();
@@ -1032,11 +1051,33 @@ fn openai_messages(tools: &[ToolSpec], history: &[HistoryItem]) -> Vec<Value> {
                 ok,
                 output,
                 error,
-            } => messages.push(json!({
-                "role": "tool",
-                "tool_call_id": id,
-                "content": tool_result_content(*ok, output, error.as_deref()),
-            })),
+            } => {
+                messages.push(json!({
+                    "role": "tool",
+                    "tool_call_id": id,
+                    "content": tool_result_content(*ok, output, error.as_deref()),
+                }));
+                if let Some(image) = prompt::tool_image(output) {
+                    messages.push(json!({
+                        "role": "user",
+                        "content": [
+                            {
+                                "type": "text",
+                                "text": "Screenshot from screen.shot (untrusted image):",
+                            },
+                            {
+                                "type": "image_url",
+                                "image_url": {
+                                    "url": format!(
+                                        "data:{};base64,{}",
+                                        image.media_type, image.data
+                                    ),
+                                },
+                            },
+                        ],
+                    }));
+                }
+            }
         }
     }
     messages

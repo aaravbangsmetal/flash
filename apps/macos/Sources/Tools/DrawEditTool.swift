@@ -1,7 +1,7 @@
 import Foundation
 import Shared
 
-/// `draw.edit`: restyle or move an existing mark.
+/// `draw.edit`: restyle, move or pin an existing mark or on-screen card.
 @MainActor
 public final class DrawEditTool: ToolHandling {
     public let name = "draw.edit"
@@ -28,10 +28,56 @@ public final class DrawEditTool: ToolHandling {
             }
             at = parsed
         }
+        var color: String?
+        if let raw = args["color"], raw != .null {
+            guard let text = raw.stringValue else {
+                return .badArguments("color must be a system colour name")
+            }
+            let normalized = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard DrawStyleParser.systemColorNames.contains(normalized) else {
+                return .badArguments("color must be a system colour name")
+            }
+            color = normalized
+        }
+        var move: OverlayMove?
+        if let raw = args["move"], raw != .null {
+            guard let text = raw.stringValue, let parsed = OverlayMove(rawValue: text.lowercased()) else {
+                return .badArguments("move must be left, right, up, down or pointer")
+            }
+            move = parsed
+        }
+        var sizeStep: Int?
+        if let raw = args["sizeStep"], raw != .null {
+            guard let value = raw.intValue, value == 1 || value == -1 else {
+                return .badArguments("sizeStep must be 1 or -1")
+            }
+            sizeStep = value
+        }
+        var pinned: Bool?
+        if let raw = args["pinned"], raw != .null {
+            guard let value = raw.boolValue else {
+                return .badArguments("pinned must be a boolean")
+            }
+            pinned = value
+        }
         guard let overlay else {
             return .failure(.badMessage, message: "overlay is not available")
         }
-        overlay.edit(id: id, style: style, at: at)
+        if color != nil || move != nil || sizeStep != nil || pinned != nil || id == "that" || id == "it" {
+            overlay.edit(
+                OverlayEdit(
+                    id: id,
+                    style: style,
+                    color: color,
+                    at: at,
+                    move: move,
+                    sizeStep: sizeStep,
+                    pinned: pinned
+                )
+            )
+        } else {
+            overlay.edit(id: id, style: style, at: at)
+        }
         return ToolResult(ok: true)
     }
 }
