@@ -1,0 +1,4 @@
+{"setupComplete":{}}
+{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"AAAA"}}]}}}
+{"toolCall":{"functionCalls":[{"id":"call_open","name":"app_open","args":{"name":"Notes"}}]}}
+{"serverContent":{"turnComplete":true}}
