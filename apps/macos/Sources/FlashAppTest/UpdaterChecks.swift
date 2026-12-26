@@ -19,6 +19,7 @@ enum UpdaterChecks {
         registry.add("updater.configuration") { try checkConfiguration() }
         registry.add("updater.signature") { try checkSignature() }
         registry.add("updater.start-disabled") { try checkStartDisabled() }
+        registry.add("updater.package-appcast") { try checkPackageAppcast() }
 
         registry.addSurface("settings-about-updates", size: CGSize(width: 560, height: 760)) {
             AnyView(
@@ -369,6 +370,54 @@ enum UpdaterChecks {
         try expectUpdater(!off.isConfigured, "fake unconfigured")
     }
 
+    // MARK: Generated appcast
+
+    /// The shape scripts/package writes: one item, beta channel, release notes
+    /// as HTML in a CDATA description and the zip's EdDSA signature.
+    private static func checkPackageAppcast() throws {
+        let data = Data(packageFixture.utf8)
+        let appcast = try AppcastParser.parse(data)
+        try expectUpdater(appcast.items.count == 1, "one item")
+        guard let item = appcast.items.first else { throw CheckFailure("missing item") }
+        try expectUpdater(item.title == "Flash 0.1.0", "title \(item.title)")
+        try expectUpdater(item.version == "1" && item.shortVersion == "0.1.0", "versions")
+        try expectUpdater(item.channel == UpdateChannelPolicy.channel(forVersion: "0.1.0"), "channel matches the policy")
+        try expectUpdater(item.minimumSystemVersion == "26.0", "minimum system")
+        try expectUpdater(item.hardwareRequirements == "arm64", "architecture")
+        try expectUpdater(item.length == 4321, "length")
+        try expectUpdater(item.isInstallable, "signed https enclosure is installable")
+        try expectUpdater(item.releaseNotes?.contains("<h3>Features</h3>") == true, "notes \(String(describing: item.releaseNotes))")
+        try expectUpdater(
+            item.downloadURL?.absoluteString
+                == "https://github.com/aaravbangsmetal/flash/releases/download/v0.1.0/Flash-0.1.0.zip",
+            "download URL"
+        )
+
+        let fresh = UpdateSelector.bestItem(
+            in: appcast,
+            currentBuild: "0",
+            currentSystemVersion: "26.0",
+            architecture: "arm64",
+            allowedChannels: UpdateChannelPolicy.allowedChannels(forVersion: "0.1.0")
+        )
+        try expectUpdater(fresh?.version == "1", "a 0.0.x build sees the 0.1.0 preview")
+        let same = UpdateSelector.bestItem(
+            in: appcast,
+            currentBuild: "1",
+            currentSystemVersion: "26.0",
+            architecture: "arm64",
+            allowedChannels: ["beta"]
+        )
+        try expectUpdater(same == nil, "the same build is not offered again")
+
+        let unsigned = packageFixture.replacingOccurrences(
+            of: " sparkle:edSignature=\"\(validSignature)\" length=\"4321\"",
+            with: " length=\"4321\""
+        )
+        let unsignedFeed = try AppcastParser.parse(Data(unsigned.utf8))
+        try expectUpdater(unsignedFeed.items.first?.isInstallable == false, "an unsigned appcast is not installable")
+    }
+
     private static let validSignature = Data(repeating: 0x5A, count: 64).base64EncodedString()
 
     private static let appcastFixture = """
@@ -421,6 +470,33 @@ enum UpdaterChecks {
           <sparkle:minimumSystemVersion>27.0</sparkle:minimumSystemVersion>
           <sparkle:releaseNotesLink>https://github.com/aaravbangsmetal/flash/releases/download/v0.0.6/Flash-0.1.0.html</sparkle:releaseNotesLink>
           <enclosure url="https://example.com/Flash-0.0.6.zip" sparkle:edSignature="\(validSignature)" length="600" type="application/octet-stream"/>
+        </item>
+      </channel>
+    </rss>
+    """
+
+    private static let packageFixture = """
+    <?xml version="1.0" encoding="utf-8"?>
+    <rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" xmlns:dc="http://purl.org/dc/elements/1.1/">
+      <channel>
+        <title>Flash</title>
+        <link>https://github.com/aaravbangsmetal/flash/releases</link>
+        <description>Flash updates</description>
+        <language>en</language>
+        <item>
+          <title>Flash 0.1.0</title>
+          <pubDate>Sat, 26 Dec 2026 04:22:42 +0000</pubDate>
+          <link>https://github.com/aaravbangsmetal/flash/releases/tag/v0.1.0</link>
+          <sparkle:version>1</sparkle:version>
+          <sparkle:shortVersionString>0.1.0</sparkle:shortVersionString>
+          <sparkle:channel>beta</sparkle:channel>
+          <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+          <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+          <description><![CDATA[<h3>Features</h3>
+    <ul>
+    <li>Check for updates</li>
+    </ul>]]></description>
+          <enclosure url="https://github.com/aaravbangsmetal/flash/releases/download/v0.1.0/Flash-0.1.0.zip" sparkle:edSignature="\(validSignature)" length="4321" type="application/octet-stream"/>
         </item>
       </channel>
     </rss>
