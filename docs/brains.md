@@ -9,6 +9,13 @@ A brain is the model Flash thinks with. Every route uses the same tools, safety 
 | **Live** | Audio straight from the mic | Speaks and calls tools while you're still talking | Acts mid-sentence |
 | **Text** | Apple's on-device speech-to-text turns your words into text | Streams text and tool calls, which Flash speaks with a voice | A fast back-and-forth |
 
+## Live engines
+
+- **OpenAI Realtime** (`openai_realtime`) opens `wss://api.openai.com/v1/realtime` at session start with the key in the `Authorization` header. Microphone audio goes in as 24 kHz mono PCM16 and speech comes back as 24 kHz PCM16. Server voice activity detects turns and barge-in; tool calls arrive mid-speech and run through the same catalog, gate and steps as text routes.
+- **Gemini Live** (`gemini_live`) opens the Gemini Live WebSocket with the key in the `x-goog-api-key` header, so it never appears in a URL. It takes 16 kHz mono PCM16 and answers with 24 kHz PCM16; the core resamples `user.audio` when the mic's rate differs. Accepted `user.frame` JPEGs (at most one a second, within the protocol's limits) are forwarded as video, and the app sends them only when screen sharing is on for the live session.
+- Both connections close cleanly on `session.stop`. `user.interrupt` cancels the response in progress and drops queued audio and steps; the connection and conversation stay open for the next turn.
+- **Model lists come from the provider.** Live engines never hardcode a model or voice. Gemini Live's list arrives with the Gemini adapter (P2.4).
+
 ## Routes
 
 | Route | `brain.kind` | Sign-in | Notes |

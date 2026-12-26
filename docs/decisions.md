@@ -250,3 +250,30 @@ Format: **context**, **decision**, **consequences**.
   - Screenshots show only the user's apps at the mode's real pixel size.
   - Live verification on a scaled display mode with the notch card open needs a real session and is recorded as not run.
   - No new dependencies.
+
+## D26. WebSocket dependencies for the live engines
+
+- **Context:** P2.1 and P2.2 add OpenAI Realtime and Gemini Live. Both providers stream JSON over a WebSocket, and the core must stay one Rust library with its own TLS stack (D2, D13).
+- **Decision:** Add to `flash-core`:
+  - `tokio-tungstenite` 0.30 (`connect`, `rustls-tls-native-roots`), MIT;
+  - `base64` 0.23, MIT OR Apache-2.0 (already in the lock through `reqwest`; now a direct dependency for PCM chunks).
+  The new transitive crates are `tungstenite` 0.30 (MIT OR Apache-2.0), `sha1` 0.11 and `digest` 0.11 (MIT OR Apache-2.0), `block-buffer` 0.12, `crypto-common` 0.2, `hybrid-array` 0.4 and `typenum` 1.20 (MIT OR Apache-2.0), `const-oid` 0.10 (Apache-2.0 OR MIT) and `data-encoding` 2.11 (MIT). `tokio-rustls` 0.26 (MIT OR Apache-2.0), `rustls` 0.23 (Apache-2.0 OR ISC OR MIT) and `rustls-native-certs` 0.8 (Apache-2.0 OR ISC OR MIT) were already in the lock through `reqwest`. No Swift package is added.
+- **Consequences:**
+  - The live engines use the same rustls stack and system roots as the text engines, with no system TLS library.
+  - Binary size and compile time grow slightly with `sha1` and `tungstenite`; `Debug` for WebSocket requests redacts header keys.
+
+## D27. Live engines share one worker, one catalog and one gate
+
+- **Context:** P2.1 and P2.2 add two live routes over the protocol's `user.audio`, `user.frame` and `audio` messages. Both must act mid-speech through the same tools, safety gate, cursor and steps, keep keys out of URLs and logs, and never block `flash_core_send`.
+- **Decision:**
+  - Both live engines share `engine::live::LiveWorker`; provider wire shapes sit behind a `LiveProtocol` trait. `EngineEvent` gains `Audio { pcm16, rate }`, and `Engine` gains default `audio`, `frame`, `takes_audio` and `takes_video` methods so text engines ignore live input. Text routes keep `takes_audio() == false` and `takes_video() == false`.
+  - A live connection opens at `session.start` (or when a live brain is configured during a session), not on the first turn. Input waits until the provider acknowledges setup (`session.created` for OpenAI Realtime, `setupComplete` for Gemini Live).
+  - Keys travel only in handshake headers: `Authorization: Bearer` for `wss://api.openai.com/v1/realtime?model=…`, and `x-goog-api-key` for Gemini Live. No key appears in a URL, an error or a log.
+  - `user.audio` is validated in the session (base64, whole 16-bit samples, 8–48 kHz). The worker resamples mono PCM16 linearly to the provider's documented input rate (24 kHz OpenAI Realtime, 16 kHz Gemini Live); same-rate chunks pass through byte-for-byte. Output audio is streamed as provider base64 PCM16 at 24 kHz.
+  - Accepted `user.frame` JPEGs (D22 limits and rate) are forwarded to Gemini Live as `realtimeInput.video`; OpenAI Realtime ignores frames. Gemini function schemas are normalized to its OpenAPI subset (`oneOf` → `anyOf`, unsupported keywords dropped).
+  - Tool calls use the catalog's wire names and are emitted as soon as their arguments complete. The worker holds the turn's `Finished` until every tool result has been returned and the follow-up response ends, so the session's gate, cursor and step code is unchanged.
+  - `user.interrupt` cancels the response in progress and drops pending calls and audio: OpenAI Realtime sends `response.cancel`; Gemini Live has no client cancel, so the core discards the turn until its boundary. `session.stop` sends a WebSocket close frame and joins the worker; writes are bounded by a send timeout.
+- **Consequences:**
+  - A live route behaves like a text route after the first `ToolCall`; no second tool or safety path exists.
+  - Gemini Live's model list still depends on P2.4's Gemini adapter; the live engine never hardcodes a model or voice.
+  - Live network runs need real keys; tests use recorded fixture streams over a fake socket. Linear resampling is adequate for speech and avoids an audio codec dependency.

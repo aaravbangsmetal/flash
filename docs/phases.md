@@ -95,8 +95,8 @@ After this phase, Flash works end to end on a Mac: you tap ⌃⌥, ask, and it d
 
 ## Phase 2: real time and every route
 
-- [ ] **P2.1 OpenAI Realtime engine.** Audio in and out (`user.audio`, `audio`), tools mid-speech, the same gate and cursor.
-- [ ] **P2.2 Gemini Live engine**, including an optional low-rate screen frame feed.
+- [x] **P2.1 OpenAI Realtime engine.** Audio in and out (`user.audio`, `audio`), tools mid-speech, the same gate and cursor.
+- [x] **P2.2 Gemini Live engine**, including an optional low-rate screen frame feed.
 - [ ] **P2.3 Codex route.** Start and keep the user's installed `codex` warm, and map its events to steps and tool calls.
 - [ ] **P2.4 Gemini API and cloud adapters** (Bedrock, Vertex, Azure OpenAI).
 - [ ] **P2.5 Vision fallback and takeover mode.** `screen.shot` targeting, `ui.drag`, and stopping on any user input.
