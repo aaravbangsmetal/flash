@@ -34,6 +34,14 @@ case "$download_base" in
   *) download_base="$download_base/" ;;
 esac
 
+# The arm64 standard library is the host target on Apple silicon and a no-op
+# to check there; adding it lets an Intel Mac build the same release.
+if command -v rustup >/dev/null 2>&1; then
+  if ! rustup target list --installed | grep -q '^aarch64-apple-darwin$'; then
+    rustup target add aarch64-apple-darwin
+  fi
+fi
+
 echo "package: building flash-core for aarch64-apple-darwin"
 cargo build -p flash-core --release --target aarch64-apple-darwin
 core_dir="$PWD/target/aarch64-apple-darwin/release"
