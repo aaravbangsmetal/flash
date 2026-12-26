@@ -277,3 +277,52 @@ Format: **context**, **decision**, **consequences**.
   - A live route behaves like a text route after the first `ToolCall`; no second tool or safety path exists.
   - Gemini Live's model list still depends on P2.4's Gemini adapter; the live engine never hardcodes a model or voice.
   - Live network runs need real keys; tests use recorded fixture streams over a fake socket. Linear resampling is adequate for speech and avoids an audio codec dependency.
+
+## D28. Signing crates for Bedrock
+
+- **Context:** Bedrock's Converse stream is signed with AWS Signature Version 4, which needs SHA-256 and HMAC-SHA256. The core already has TLS through rustls (D13, D26) and had no general-purpose hashing crate as a direct dependency.
+- **Decision:** Add `sha2` 0.10 (MIT OR Apache-2.0) and `hmac` 0.12 (MIT OR Apache-2.0) to `flash-core`. They bring `digest` 0.10, `block-buffer` 0.10 and `crypto-common` 0.1, which the lock already holds through rustls and tungstenite. No Swift package is added.
+- **Consequences:**
+  - Bedrock requests are signed in `engine::cloud` with a fixed clock seam for tests; a reference signature from an independent implementation pins the canonical request.
+  - The secret access key and session token stay in memory, sign the request, and never enter a URL, an error, a log or `Debug` output.
+  - Compile time grows slightly; the hashing crates are small compared with rustls.
+
+## D29. Codex runs as one warm `codex app-server` child
+
+- **Context:** P2.3 needs the user's installed `codex` CLI, warm before the first turn, with its streaming output mapped to steps and tool calls and its errors mapped to safe protocol codes.
+- **Decision:**
+  - The core starts `codex app-server` (the CLI's JSON-RPC server over stdio) when the `codex` brain config arrives, keeps the child and thread warm between turns and sessions, and shuts it down when the route changes or the core drops.
+  - The thread carries the fixed prompt prefix and exposes Flash's catalog as dynamic tools (`thread/start` with `approvalPolicy: never` and `sandbox: read-only`). Codex asks for a tool with `item/tool/call`; the engine emits an ordinary `EngineEvent::ToolCall` through the same catalog, gate, steps and cursor as every other route, and returns the shell's result as the dynamic tool response.
+  - Agent message deltas stream as `say`; Codex's own command, file, search and MCP items become `EngineEvent::Step` lines in the notch, never shell tool calls. `turn/interrupt` cancels a turn without dropping the process.
+  - The child is behind `CodexProcess` and `CodexLauncher`; tests script a fake child and never launch a real `codex` or touch the network. Missing binary, signed-out and rejected-request failures are safe `brain_failed` messages ("codex is not installed", "codex is not signed in", …) that never echo Codex's text.
+  - `EngineEvent` gains `Step { id, label, status }` so engines can report steps they ran themselves without the shell dispatching a tool.
+- **Consequences:**
+  - The first turn pays no process-start or handshake cost, and the conversation thread survives across turns.
+  - Codex and its dynamic-tool protocol are experimental; if the CLI changes, only `engine::codex` changes. The adapter is pinned by the schema generated from the installed CLI (`codex app-server generate-json-schema`) and by fixtures, not by a live run.
+  - A live Codex run still needs a signed-in CLI and is recorded as not run.
+
+## D30. Gemini API, Vertex, Bedrock and Azure OpenAI adapters
+
+- **Context:** P2.4 completes the remaining text routes on `BrainConfig`'s cloud fields (D22). Each provider has a different endpoint, credential scheme and stream framing, while history, prompt and tool semantics stay the same.
+- **Decision:**
+  - `engine::gemini` implements Gemini API `streamGenerateContent` with the key in `x-goog-api-key`, `systemInstruction` for the fixed prefix and `functionDeclarations` in Gemini's schema subset (shared with Gemini Live). Its request body and SSE parser are reused by the Vertex adapter, which sends the OAuth token as `Authorization: Bearer`.
+  - `engine::cloud` adds Vertex (`projects/{project}/locations/{region}/publishers/google/models/{model}:streamGenerateContent`), Azure OpenAI (`/openai/deployments/{deployment}/chat/completions?api-version=…` with `api-key`, reusing the OpenAI SSE parser) and Bedrock (`converse-stream`, SigV4 signed, AWS event-stream framed). `StreamParser` gains a raw-bytes path and `Provider` a `StreamFraming` for Bedrock's binary framing; the shared worker is otherwise unchanged.
+  - Regions, projects, endpoints and versions are validated; endpoints are https or plain http only to localhost. Credentials travel only in headers and `Debug` for `HttpRequest` redacts `api-key`, `x-goog-api-key` and `x-amz-security-token` too.
+  - Each adapter has recorded fixtures; no live provider call runs in tests. Model lists for these routes remain #59.
+- **Consequences:**
+  - All nine `brain.kind` values build an engine; cloud routes report missing fields, bad URLs and provider statuses as safe `brain_failed` messages.
+  - Bedrock's event-stream decoder skips CRC validation and accepts messages split at any byte boundary; tool inputs stream as partial JSON and are emitted as soon as they parse.
+  - Live calls still need real credentials and are recorded as not run.
+
+## D31. Core cloud speech providers
+
+- **Context:** P2.8's protocol pairs `speech.transcribe`/`speech.transcript` and `speech.synthesize`/`speech.audio` are in place (D21) and the app half (D23) sends 16 kHz PCM16 and plays 24 kHz PCM16. The core handlers were still answering `unsupported`.
+- **Decision:**
+  - `engine::speech` implements `openai_compatible` providers: transcription is a multipart request with a WAV-wrapped PCM16 file to `/audio/transcriptions` (`model`, optional `language`, `response_format=json`), and synthesis is JSON to `/audio/speech` (`model`, `input`, effective `voice`, `response_format=pcm`) returning raw PCM16 at the documented 24 kHz.
+  - Validation stays on the core thread (`no_provider`, `bad_request`, `too_large`); the provider call runs on the session's existing worker thread and wakes the core with one reply. Keys are required except on a local server and travel only in `Authorization`.
+  - Failures use the protocol's safe `ProviderError` codes with the HTTP status when there was one; audio, text and keys are never logged or echoed. Output larger than 8 MiB is `too_large`; malformed or empty provider bodies are `bad_response`.
+  - `Session::set_speech_runner` is the test seam; fixtures cover the multipart request, WAV header, synthesis body, response parsing and safe error codes.
+- **Consequences:**
+  - Cloud speech-to-text and provider voices work end to end in the core; the app half (G3) and P2.8's audit remain.
+  - Only OpenAI-compatible audio endpoints are supported for now; other provider kinds answer `unsupported`/`bad_request` through validation.
+  - Live provider calls need keys and are recorded as not run.

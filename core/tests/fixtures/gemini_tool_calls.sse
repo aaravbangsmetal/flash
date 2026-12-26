@@ -1,0 +1,6 @@
+data: {"candidates":[{"content":{"role":"model","parts":[{"text":"Opening."}]},"index":0}],"modelVersion":"gemini-test"}
+
+data: {"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"name":"app_open","args":{"name":"Notes"}}}]},"index":0}],"modelVersion":"gemini-test"}
+
+data: {"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"name":"screen_read","args":{}}}]},"finishReason":"STOP","index":0}],"usageMetadata":{"promptTokenCount":20,"candidatesTokenCount":9,"totalTokenCount":29},"modelVersion":"gemini-test"}
+

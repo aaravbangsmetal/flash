@@ -8,15 +8,15 @@
 //! streamed event is read.
 
 use crate::catalog::{self, ToolSpec};
+use crate::engine::speech::{self, SpeechJob};
 use crate::engine::{Engine, EngineError, EngineEvent, ToolOutcome, Turn};
 use crate::gate::{self, Verdict};
 use crate::instant;
 use crate::prompt::{RecentStep, TurnContext};
 use crate::protocol::{
     BrainConfig, ErrorCode, FRAME_MIN_INTERVAL_MS, Inbound, MAX_FRAME_BYTES, MAX_FRAME_SIDE,
-    Outbound, PROTOCOL_VERSION, ProviderError, ProviderErrorCode, SPEECH_MAX_AUDIO_BYTES,
-    SPEECH_MAX_AUDIO_SECONDS, SPEECH_MAX_RATE, SPEECH_MAX_TEXT_CHARS, SPEECH_MIN_RATE,
-    SessionState, Settings, SpeechConfig, StepStatus, Target, ToolCall, base64_decoded_len,
+    Outbound, PROTOCOL_VERSION, ProviderError, ProviderErrorCode, SessionState, Settings,
+    SpeechConfig, StepStatus, Target, ToolCall, base64_decoded_len,
 };
 use serde_json::Value;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -25,6 +25,9 @@ use std::time::Instant;
 
 /// Runs blocking provider work off the core thread and returns one event.
 type ModelLister = Arc<dyn Fn(&BrainConfig) -> Result<Vec<String>, EngineError> + Send + Sync>;
+
+/// Runs one cloud speech job off the core thread and returns its reply.
+type SpeechRunner = Arc<dyn Fn(SpeechJob) -> Outbound + Send + Sync>;
 
 /// How many finished steps the prompt shows the model.
 const MAX_RECENT_STEPS: usize = 12;
@@ -85,6 +88,8 @@ pub struct Session {
     results: Arc<Mutex<Vec<Outbound>>>,
     /// Blocking model lister, on its own worker thread in production.
     models_lister: ModelLister,
+    /// Blocking cloud speech runner, on its own worker thread in production.
+    speech_runner: SpeechRunner,
     /// When the last accepted `user.frame` arrived, to cap the feed rate.
     last_frame: Option<Instant>,
 }
@@ -128,6 +133,7 @@ impl Session {
             speech: None,
             results: Arc::new(Mutex::new(Vec::new())),
             models_lister: Arc::new(crate::engine::models::list_models),
+            speech_runner: Arc::new(speech::run),
             last_frame: None,
         }
     }
@@ -147,6 +153,15 @@ impl Session {
         F: Fn(&BrainConfig) -> Result<Vec<String>, EngineError> + Send + Sync + 'static,
     {
         self.models_lister = Arc::new(lister);
+    }
+
+    /// Replaces the blocking cloud speech runner. Tests pass fixtures so no
+    /// provider is called.
+    pub fn set_speech_runner<F>(&mut self, runner: F)
+    where
+        F: Fn(SpeechJob) -> Outbound + Send + Sync + 'static,
+    {
+        self.speech_runner = Arc::new(runner);
     }
 
     /// Drains events that arrived since the last message: worker results and
@@ -243,11 +258,8 @@ impl Session {
         let was_running = self.model_running;
         self.brain = brain;
         self.drop_engine();
-        if !self.active() {
-            return Vec::new();
-        }
         let mut events = Vec::new();
-        if was_running {
+        if was_running && self.active() {
             // The brain changed under a running turn: its engine is gone, so
             // end the turn instead of leaving the notch thinking forever.
             self.queue.clear();
@@ -255,18 +267,50 @@ impl Session {
             events.extend(self.close_say());
             events.extend(self.maybe_listen());
         }
+        // Codex starts with the config and stays warm between turns.
+        self.ensure_warm_engine();
         // A live route opens its connection as soon as it is configured.
-        events.extend(self.ensure_live_engine());
+        if self.active() {
+            events.extend(self.ensure_live_engine());
+        }
         events
     }
 
     fn on_start(&mut self) -> Vec<Outbound> {
-        self.drop_engine();
+        if self.keeps_warm_engine() {
+            if let Some(engine) = self.engine.as_mut() {
+                engine.cancel();
+            }
+        } else {
+            self.drop_engine();
+        }
         self.reset_turn();
         self.reset_session_context();
         let mut events = self.set(SessionState::Listening);
         events.extend(self.ensure_live_engine());
         events
+    }
+
+    /// True while a route that stays alive between sessions owns the engine.
+    fn keeps_warm_engine(&self) -> bool {
+        self.engine.is_some()
+            && self
+                .brain
+                .as_ref()
+                .is_some_and(|brain| crate::engine::keeps_warm(brain.kind))
+    }
+
+    /// Starts a route that stays warm as soon as its config arrives, even
+    /// outside a session, so the first turn doesn't pay for process startup.
+    fn ensure_warm_engine(&mut self) {
+        let Some(brain) = self.brain.clone() else {
+            return;
+        };
+        if !crate::engine::keeps_warm(brain.kind) || self.engine.is_some() {
+            return;
+        }
+        // Startup failures are reported on the first turn as a brain error.
+        let _ = self.ensure_engine(&brain);
     }
 
     /// Live engines stream audio for the whole session, so their connection
@@ -285,7 +329,13 @@ impl Session {
     }
 
     fn on_stop(&mut self) -> Vec<Outbound> {
-        self.drop_engine();
+        if self.keeps_warm_engine() {
+            if let Some(engine) = self.engine.as_mut() {
+                engine.cancel();
+            }
+        } else {
+            self.drop_engine();
+        }
         self.reset_turn();
         self.reset_session_context();
         self.set(SessionState::Idle)
@@ -403,73 +453,94 @@ impl Session {
         Vec::new()
     }
 
-    /// Cloud speech-to-text. The provider call lands in P2.8's engine work;
-    /// until then a configured provider answers `unsupported` and a missing
-    /// one answers `no_provider`, both as safe result codes.
+    /// Cloud speech-to-text. Validation happens on the core thread; the
+    /// provider call runs on a worker thread and wakes the core with one
+    /// `speech.transcript`.
     fn on_speech_transcribe(
         &mut self,
         id: String,
         pcm16: &str,
         rate: u32,
-        _language: Option<&str>,
+        language: Option<&str>,
     ) -> Vec<Outbound> {
-        let error = if self
+        let provider = self
             .speech
             .as_ref()
-            .and_then(|speech| speech.transcribe.as_ref())
-            .is_none()
-        {
-            ProviderError::new(ProviderErrorCode::NoProvider)
-        } else if !(SPEECH_MIN_RATE..=SPEECH_MAX_RATE).contains(&rate)
-            || base64_decoded_len(pcm16) == 0
-        {
-            ProviderError::new(ProviderErrorCode::BadRequest)
-        } else if base64_decoded_len(pcm16) > SPEECH_MAX_AUDIO_BYTES
-            || base64_decoded_len(pcm16) > rate as usize * 2 * SPEECH_MAX_AUDIO_SECONDS as usize
-        {
-            ProviderError::new(ProviderErrorCode::TooLarge)
-        } else {
-            ProviderError::new(ProviderErrorCode::Unsupported)
+            .and_then(|speech| speech.transcribe.clone());
+        if let Err(error) = speech::validate_transcribe(provider.as_ref(), pcm16, rate) {
+            return vec![Outbound::SpeechTranscript {
+                id,
+                ok: false,
+                text: String::new(),
+                error: Some(error),
+            }];
+        }
+        let Some(provider) = provider else {
+            return vec![Outbound::SpeechTranscript {
+                id,
+                ok: false,
+                text: String::new(),
+                error: Some(ProviderError::new(ProviderErrorCode::NoProvider)),
+            }];
         };
-        vec![Outbound::SpeechTranscript {
-            id,
-            ok: false,
-            text: String::new(),
-            error: Some(error),
-        }]
+        let runner = self.speech_runner.clone();
+        let pcm16 = pcm16.to_owned();
+        let language = language.map(str::to_owned);
+        self.spawn_worker(move || {
+            runner(SpeechJob::Transcribe {
+                id,
+                provider,
+                pcm16,
+                rate,
+                language,
+            })
+        });
+        Vec::new()
     }
 
-    /// Provider speech out. The provider call lands in P2.8's engine work;
-    /// until then the result is a safe error code.
+    /// Provider speech out. Validation happens on the core thread; the
+    /// provider call runs on a worker thread and wakes the core with one
+    /// `speech.audio`.
     fn on_speech_synthesize(
         &mut self,
         id: String,
         text: &str,
-        _voice: Option<&str>,
+        voice: Option<&str>,
     ) -> Vec<Outbound> {
-        let error = if self
+        let provider = self
             .speech
             .as_ref()
-            .and_then(|speech| speech.synthesize.as_ref())
-            .is_none()
-        {
-            ProviderError::new(ProviderErrorCode::NoProvider)
-        } else if text.trim().is_empty() || text.chars().count() > SPEECH_MAX_TEXT_CHARS {
-            ProviderError::new(if text.trim().is_empty() {
-                ProviderErrorCode::BadRequest
-            } else {
-                ProviderErrorCode::TooLarge
-            })
-        } else {
-            ProviderError::new(ProviderErrorCode::Unsupported)
+            .and_then(|speech| speech.synthesize.clone());
+        if let Err(error) = speech::validate_synthesize(provider.as_ref(), text, voice) {
+            return vec![Outbound::SpeechAudio {
+                id,
+                ok: false,
+                pcm16: String::new(),
+                rate: 0,
+                error: Some(error),
+            }];
+        }
+        let Some(provider) = provider else {
+            return vec![Outbound::SpeechAudio {
+                id,
+                ok: false,
+                pcm16: String::new(),
+                rate: 0,
+                error: Some(ProviderError::new(ProviderErrorCode::NoProvider)),
+            }];
         };
-        vec![Outbound::SpeechAudio {
-            id,
-            ok: false,
-            pcm16: String::new(),
-            rate: 0,
-            error: Some(error),
-        }]
+        let runner = self.speech_runner.clone();
+        let text = text.to_owned();
+        let voice = voice.map(str::to_owned);
+        self.spawn_worker(move || {
+            runner(SpeechJob::Synthesize {
+                id,
+                provider,
+                text,
+                voice,
+            })
+        });
+        Vec::new()
     }
 
     fn on_interrupt(&mut self) -> Vec<Outbound> {
@@ -688,6 +759,12 @@ impl Session {
                         events.extend(self.set(SessionState::Speaking));
                         events.push(Outbound::Audio { pcm16, rate });
                     }
+                }
+                EngineEvent::Step { id, label, status } => {
+                    if status == StepStatus::Running {
+                        events.extend(self.set(SessionState::Acting));
+                    }
+                    events.push(Outbound::Step { id, label, status });
                 }
                 EngineEvent::ToolCall(call) => {
                     events.extend(self.close_say());
@@ -1130,7 +1207,7 @@ mod tests {
     use super::*;
     use crate::catalog;
     use crate::engine::{Engine, EngineError, EngineEvent, Scripted};
-    use crate::protocol::{BrainKind, StopReason};
+    use crate::protocol::{BrainKind, SPEECH_MAX_TEXT_CHARS, StopReason};
     use serde_json::json;
 
     fn started() -> Session {
@@ -2512,17 +2589,42 @@ mod tests {
             Outbound::SpeechTranscript { error: Some(error), .. }
                 if error.code == ProviderErrorCode::TooLarge
         ));
-        let configured = session.handle(Inbound::SpeechTranscribe {
-            id: "s5".into(),
-            pcm16: "AAAA".into(),
-            rate: 16_000,
-            language: Some("en".into()),
+        session.set_speech_runner(|job| match job {
+            SpeechJob::Transcribe {
+                id, pcm16, rate, ..
+            } => Outbound::SpeechTranscript {
+                id,
+                ok: true,
+                text: format!("{}@{rate}", pcm16.len()),
+                error: None,
+            },
+            SpeechJob::Synthesize { id, .. } => Outbound::SpeechAudio {
+                id,
+                ok: true,
+                pcm16: "AAAA".into(),
+                rate: 24_000,
+                error: None,
+            },
         });
-        assert!(matches!(
-            &configured[0],
-            Outbound::SpeechTranscript { error: Some(error), .. }
-                if error.code == ProviderErrorCode::Unsupported
-        ));
+        assert!(
+            session
+                .handle(Inbound::SpeechTranscribe {
+                    id: "s5".into(),
+                    pcm16: "AAAAAA".into(),
+                    rate: 16_000,
+                    language: Some("en".into()),
+                })
+                .is_empty()
+        );
+        assert_eq!(
+            pump_until_result(&mut session),
+            Outbound::SpeechTranscript {
+                id: "s5".into(),
+                ok: true,
+                text: "6@16000".into(),
+                error: None,
+            }
+        );
         let empty_text = session.handle(Inbound::SpeechSynthesize {
             id: "s6".into(),
             text: "   ".into(),
@@ -2544,16 +2646,25 @@ mod tests {
             Outbound::SpeechAudio { error: Some(error), .. }
                 if error.code == ProviderErrorCode::TooLarge
         ));
-        let ok_text = session.handle(Inbound::SpeechSynthesize {
-            id: "s8".into(),
-            text: "Done.".into(),
-            voice: Some("alloy".into()),
-        });
-        assert!(matches!(
-            &ok_text[0],
-            Outbound::SpeechAudio { error: Some(error), .. }
-                if error.code == ProviderErrorCode::Unsupported
-        ));
+        assert!(
+            session
+                .handle(Inbound::SpeechSynthesize {
+                    id: "s8".into(),
+                    text: "Done.".into(),
+                    voice: Some("alloy".into()),
+                })
+                .is_empty()
+        );
+        assert_eq!(
+            pump_until_result(&mut session),
+            Outbound::SpeechAudio {
+                id: "s8".into(),
+                ok: true,
+                pcm16: "AAAA".into(),
+                rate: 24_000,
+                error: None,
+            }
+        );
         let debug = format!("{:?}", cloud_speech());
         assert!(!debug.contains("sk-speech"));
     }

@@ -65,9 +65,16 @@ impl fmt::Debug for HttpRequest {
 }
 
 fn is_sensitive_header(name: &str) -> bool {
-    ["authorization", "x-api-key", "proxy-authorization"]
-        .iter()
-        .any(|sensitive| name.eq_ignore_ascii_case(sensitive))
+    [
+        "authorization",
+        "x-api-key",
+        "api-key",
+        "x-goog-api-key",
+        "proxy-authorization",
+        "x-amz-security-token",
+    ]
+    .iter()
+    .any(|sensitive| name.eq_ignore_ascii_case(sensitive))
 }
 
 /// The response head plus a stream of body chunks. A response is returned for

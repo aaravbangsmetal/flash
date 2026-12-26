@@ -57,6 +57,64 @@ pub(crate) fn anthropic_root(config: &BrainConfig) -> Result<String, EngineError
     }
 }
 
+/// Provider endpoints go over https, or plain http only to a local server.
+pub(crate) fn secure_url(raw: &str) -> Result<reqwest::Url, EngineError> {
+    let url = reqwest::Url::parse(raw.trim())
+        .map_err(|_| EngineError::new(ErrorCode::BrainFailed, "invalid base URL"))?;
+    let Some(host) = url.host_str() else {
+        return Err(EngineError::new(ErrorCode::BrainFailed, "invalid base URL"));
+    };
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err(EngineError::new(ErrorCode::BrainFailed, "invalid base URL"));
+    }
+    if url.scheme() == "http" && !is_local_host(host) {
+        return Err(EngineError::new(
+            ErrorCode::BrainFailed,
+            "insecure base URL",
+        ));
+    }
+    Ok(url)
+}
+
+pub(crate) fn is_local_host(host: &str) -> bool {
+    matches!(
+        host.to_ascii_lowercase().as_str(),
+        "localhost" | "127.0.0.1" | "::1" | "[::1]"
+    )
+}
+
+/// A required cloud field, trimmed. The message names the field but never a
+/// value, so it is safe for logs.
+pub(crate) fn required_field(value: Option<&str>, what: &str) -> Result<String, EngineError> {
+    value
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+        .ok_or_else(|| EngineError::new(ErrorCode::BrainFailed, format!("missing {what}")))
+}
+
+/// Percent-encodes one URL path segment (RFC 3986 unreserved characters stay).
+pub(crate) fn encode_segment(segment: &str) -> String {
+    let mut out = String::with_capacity(segment.len());
+    for byte in segment.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+/// Header values (keys and tokens) must be one line.
+pub(crate) fn check_header_value(value: &str) -> Result<(), EngineError> {
+    if crate::engine::stream::header_value_is_safe(value) {
+        Ok(())
+    } else {
+        Err(EngineError::new(ErrorCode::BrainFailed, "invalid API key"))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

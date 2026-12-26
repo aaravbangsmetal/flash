@@ -74,8 +74,20 @@ pub fn tool_result_content(ok: bool, output: &Value, error: Option<&str>) -> Str
 pub(crate) trait StreamParser: Send + 'static {
     /// Feeds one SSE event. Emits a tool call as soon as its arguments parse.
     fn event(&mut self, event: Option<&str>, data: &str) -> Vec<EngineEvent>;
+    /// Feeds raw body bytes for providers that don't use SSE (AWS event
+    /// streams). SSE parsers leave this alone.
+    fn bytes(&mut self, _chunk: &[u8]) -> Vec<EngineEvent> {
+        Vec::new()
+    }
     /// Flushes at end of stream: pending tool calls and a terminal event.
     fn finish(&mut self) -> Vec<EngineEvent>;
+}
+
+/// How a provider frames its streamed body.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StreamFraming {
+    Sse,
+    Raw,
 }
 
 /// One provider's request and stream shapes.
@@ -87,6 +99,9 @@ pub(crate) trait Provider: Send + Sync + 'static {
         history: &[HistoryItem],
     ) -> Result<HttpRequest, EngineError>;
     fn parser(&self) -> Box<dyn StreamParser>;
+    fn framing(&self) -> StreamFraming {
+        StreamFraming::Sse
+    }
 }
 
 /// Tuning for one worker. Defaults are the production values; tests shorten
@@ -567,6 +582,9 @@ impl Worker {
             EngineEvent::Audio { .. } => {
                 self.active = Some(active);
             }
+            EngineEvent::Step { .. } => {
+                self.active = Some(active);
+            }
             EngineEvent::ToolCall(mut call) => {
                 if call.id.trim().is_empty() {
                     self.next_call_id += 1;
@@ -690,10 +708,20 @@ impl Worker {
         let id = self.next_stream_id;
         let transport = self.transport.clone();
         let options = self.options.clone();
+        let framing = self.provider.framing();
         let msg_tx = self.msg_tx.clone();
         let mut parser = self.provider.parser();
         let task = tokio::spawn(async move {
-            stream_response(id, transport, request, options, parser.as_mut(), msg_tx).await;
+            stream_response(
+                id,
+                transport,
+                request,
+                options,
+                parser.as_mut(),
+                framing,
+                msg_tx,
+            )
+            .await;
         });
         Ok(Active {
             id,
@@ -729,6 +757,7 @@ async fn stream_response(
     request: HttpRequest,
     options: EngineOptions,
     parser: &mut dyn StreamParser,
+    framing: StreamFraming,
     msg_tx: UnboundedSender<StreamMessage>,
 ) {
     let sent = tokio::time::timeout(options.connect_timeout, transport.send(request)).await;
@@ -796,6 +825,14 @@ async fn stream_response(
                 return;
             }
             Ok(Some(Ok(chunk))) => {
+                if framing == StreamFraming::Raw {
+                    for parsed in parser.bytes(&chunk) {
+                        if send_event(&msg_tx, id, parsed) {
+                            return;
+                        }
+                    }
+                    continue;
+                }
                 for event in sse.push(&chunk) {
                     for parsed in parser.event(event.event.as_deref(), &event.data) {
                         if send_event(&msg_tx, id, parsed) {
@@ -806,10 +843,14 @@ async fn stream_response(
             }
             Ok(None) => {
                 let mut tail = Vec::new();
-                for event in sse.finish() {
-                    tail.extend(parser.event(event.event.as_deref(), &event.data));
+                if framing == StreamFraming::Raw {
+                    tail.extend(parser.finish());
+                } else {
+                    for event in sse.finish() {
+                        tail.extend(parser.event(event.event.as_deref(), &event.data));
+                    }
+                    tail.extend(parser.finish());
                 }
-                tail.extend(parser.finish());
                 let mut terminal = false;
                 for parsed in tail {
                     terminal |= send_event(&msg_tx, id, parsed);
