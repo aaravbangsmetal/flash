@@ -45,6 +45,7 @@ public final class AppOpenTool: ToolHandling {
                 app.bundleURL?.standardizedFileURL == target
                     || app.bundleURL?.resolvingSymlinksInPath().standardizedFileURL == target.resolvingSymlinksInPath().standardizedFileURL
             }) {
+                running.unhide()
                 running.activate(options: [.activateAllWindows])
                 return running.processIdentifier
             }

@@ -32,6 +32,9 @@ public final class DragTool: ToolHandling {
         guard let to = await AXTarget.center(of: toTarget, in: store) else {
             return .badArguments("to target not found")
         }
+        if case .element(let reference) = fromTarget {
+            await AXTarget.activate(reference: reference, in: store)
+        }
         guard driver.drag(from: from, to: to) else {
             return .failure(.badMessage, message: "could not synthesize drag")
         }

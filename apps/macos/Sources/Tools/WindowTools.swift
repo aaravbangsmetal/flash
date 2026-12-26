@@ -93,12 +93,14 @@ enum WindowAX {
 
     static func frame(of window: AXUIElement) -> CGRect? {
         guard let p = attribute(window, kAXPositionAttribute),
-              let s = attribute(window, kAXSizeAttribute)
+              let s = attribute(window, kAXSizeAttribute),
+              CFGetTypeID(p) == AXValueGetTypeID(),
+              CFGetTypeID(s) == AXValueGetTypeID()
         else { return nil }
         var point = CGPoint.zero
         var size = CGSize.zero
-        guard AXValueGetValue(p as! AXValue, .cgPoint, &point),
-              AXValueGetValue(s as! AXValue, .cgSize, &size)
+        guard AXValueGetValue(unsafeDowncast(p, to: AXValue.self), .cgPoint, &point),
+              AXValueGetValue(unsafeDowncast(s, to: AXValue.self), .cgSize, &size)
         else { return nil }
         return CGRect(origin: point, size: size)
     }
@@ -108,8 +110,14 @@ enum WindowAX {
     }
 
     static func focusedWindow(of app: AXUIElement) -> AXUIElement? {
-        if let w = attribute(app, kAXFocusedWindowAttribute) { return w as! AXUIElement }
-        if let w = attribute(app, kAXMainWindowAttribute) { return w as! AXUIElement }
+        if let w = attribute(app, kAXFocusedWindowAttribute),
+           CFGetTypeID(w) == AXUIElementGetTypeID() {
+            return unsafeDowncast(w, to: AXUIElement.self)
+        }
+        if let w = attribute(app, kAXMainWindowAttribute),
+           CFGetTypeID(w) == AXUIElementGetTypeID() {
+            return unsafeDowncast(w, to: AXUIElement.self)
+        }
         return windows(of: app).first { bool($0, kAXMinimizedAttribute) != true } ?? windows(of: app).first
     }
 
@@ -160,6 +168,9 @@ enum WindowAX {
     static func runningApp(named name: String?) -> NSRunningApplication? {
         let own = ProcessInfo.processInfo.processIdentifier
         if let name, !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            if SystemAppLookup.isBrowserRole(name), let app = SystemAppLookup.browser() {
+                return app
+            }
             let pid = SystemAppLookup.pid(forApp: name)
             guard let pid, pid != own else { return nil }
             return NSRunningApplication(processIdentifier: pid)
@@ -240,7 +251,7 @@ public final class WindowArrangeTool: ToolHandling {
         guard let rawLayout = args["layout"]?.stringValue ?? args["position"]?.stringValue,
               let layout = WindowLayout(rawLayout)
         else {
-            return .badArguments("layout must be left, right, top, bottom, a corner, maximize, minimize or fullscreen")
+            return .badArguments("layout must be left, right, top, bottom, centre, a corner, maximize, minimize or fullscreen")
         }
         let appName = args["app"]?.stringValue
         let wantedTitle = args["title"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -376,5 +387,57 @@ public final class WindowArrangeTool: ToolHandling {
             return ToolResult(ok: true, output: .string("\(appName) is \(layout.label) now at \(Int(now.minX)),\(Int(now.minY)),\(Int(now.width))x\(Int(now.height)) (checked; kept its own size)."))
         }
         return .failure(.badMessage, message: "\(appName)'s window did not move: still \(Int(now.minX)),\(Int(now.minY)),\(Int(now.width))x\(Int(now.height))")
+    }
+}
+
+
+/// `window.focus`: bring an app or one of its windows to the front.
+@MainActor
+public final class WindowFocusTool: ToolHandling {
+    public let name = "window.focus"
+    private let permissions: any ToolPermissions
+    private let sleeper: ToolSleeper
+
+    public init(permissions: any ToolPermissions, sleeper: ToolSleeper = .live) {
+        self.permissions = permissions
+        self.sleeper = sleeper
+    }
+
+    public func run(args: JSONObject) async -> ToolResult {
+        guard permissions.hasAccessibility else { return .permissionMissing("accessibility") }
+        let appName = args["app"]?.stringValue
+        let wantedTitle = args["title"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let running = WindowAX.runningApp(named: appName) else {
+            return .badArguments(appName == nil ? "no frontmost app" : "app is not running")
+        }
+        let pid = running.processIdentifier
+        let axApp = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(axApp, 1.0)
+        running.unhide()
+        running.activate(options: [.activateAllWindows])
+        let appLabel = running.localizedName ?? appName ?? "The app"
+        var raised = false
+        if let title = wantedTitle, !title.isEmpty {
+            let windows = WindowAX.windows(of: axApp)
+            if let window = windows.first(where: {
+                WindowAX.title(of: $0).localizedCaseInsensitiveContains(title)
+            }) {
+                if WindowAX.bool(window, kAXMinimizedAttribute) == true {
+                    AXUIElementSetAttributeValue(window, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
+                }
+                raised = AXUIElementPerformAction(window, kAXRaiseAction as CFString) == .success
+            }
+        }
+        let deadline = Date().addingTimeInterval(1.5)
+        while Date() < deadline {
+            if NSWorkspace.shared.frontmostApplication?.processIdentifier == pid { break }
+            await sleeper.sleep(.milliseconds(80))
+        }
+        let front = NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
+        if front {
+            let suffix = raised ? " with the matching window raised" : ""
+            return ToolResult(ok: true, output: .string("\(appLabel) is in front\(suffix)."))
+        }
+        return ToolResult(ok: true, output: .string("\(appLabel) was activated, but another app is still in front."))
     }
 }

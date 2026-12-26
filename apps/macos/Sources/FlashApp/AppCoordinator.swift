@@ -643,6 +643,7 @@ public final class AppCoordinator {
         case "ui.set_value": "Setting text…"
         case "ui.scroll": "Scrolling…"
         case "ui.drag": "Dragging…"
+        case "ui.move": "Moving…"
         default: nil
         }
         if let target = TargetParser.parse(args["target"]) { return (target, label) }
@@ -749,7 +750,7 @@ public final class AppCoordinator {
                 // user can see what is about to happen.
                 if let (target, label) = self.cursorTarget(for: name, args: args) {
                     self.overlay.point(at: target, label: label)
-                    try? await Task.sleep(for: .milliseconds(200))
+                    try? await Task.sleep(for: .milliseconds(120))
                     guard self.state != .idle else { return }
                 }
                 let started = ContinuousClock.now

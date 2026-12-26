@@ -57,15 +57,15 @@ struct ConfirmContent: View {
 }
 
 /// The confirmation card shown at the target, next to Flash's cursor. It is
-/// always full size and full opacity; no style request reaches it.
+/// a native macOS alert-style panel: system window background, a hairline
+/// separator and standard buttons. It is always full size and full opacity;
+/// no style request reaches it.
 @MainActor
 public struct ConfirmCardView: View {
     public let confirm: NotchConfirm
     public let onConfirm: (Bool) -> Void
 
     @Environment(\.colorSchemeContrast) private var contrast
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @Environment(\.notchPreviewMaterial) private var previewMaterial
 
     public init(confirm: NotchConfirm, onConfirm: @escaping (Bool) -> Void = { _ in }) {
         self.confirm = confirm
@@ -73,7 +73,7 @@ public struct ConfirmCardView: View {
     }
 
     public var body: some View {
-        let shape = RoundedRectangle(cornerRadius: Tokens.Layout.cardRadius, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: Tokens.Confirm.cornerRadius, style: .continuous)
         ConfirmContent(
             confirm: confirm,
             secondary: contrast == .increased ? .primary : .secondary,
@@ -82,32 +82,12 @@ public struct ConfirmCardView: View {
         .padding(Tokens.Spacing.l)
         .frame(width: Tokens.Confirm.cardWidth, alignment: .leading)
         .fixedSize(horizontal: false, vertical: true)
-        .background {
-            if reduceTransparency || previewMaterial {
-                // Offscreen captures can't rasterise Liquid Glass; they show
-                // the same opaque surface Reduce Transparency uses.
-                shape.fill(Color(nsColor: .windowBackgroundColor))
-            }
-        }
-        .modifier(ConfirmGlass(enabled: !(reduceTransparency || previewMaterial), shape: shape))
+        .background(shape.fill(Color(nsColor: .windowBackgroundColor)))
         .overlay {
-            if reduceTransparency || previewMaterial || contrast == .increased {
-                shape.strokeBorder(Color(nsColor: .separatorColor), lineWidth: Tokens.Cursor.outline)
-            }
-        }
-    }
-}
-
-private struct ConfirmGlass<S: Shape>: ViewModifier {
-    let enabled: Bool
-    let shape: S
-
-    @ViewBuilder
-    func body(content: Content) -> some View {
-        if enabled {
-            content.glassEffect(.regular, in: shape)
-        } else {
-            content
+            shape.strokeBorder(
+                Color(nsColor: contrast == .increased ? .labelColor : .separatorColor),
+                lineWidth: contrast == .increased ? Tokens.Cursor.outline : 1
+            )
         }
     }
 }

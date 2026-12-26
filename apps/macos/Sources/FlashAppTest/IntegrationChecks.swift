@@ -999,7 +999,7 @@ enum IntegrationChecks {
 
     private static func checkProtocolTools() throws {
         let names = ProtocolTool.all
-        try expect(names.count == 19, "expected 19 tools, got \(names.count)")
+        try expect(names.count == 22, "expected 22 tools, got \(names.count)")
         try expect(Set(names).count == names.count, "duplicate tool names")
         for required in ["screen.read", "screen.shot", "ui.set_value", "app.open", "draw.mark", "wait"] {
             try expect(names.contains(required), "missing \(required)")

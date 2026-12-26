@@ -66,7 +66,7 @@ public enum CursorMetrics {
     public static func side(systemPointerHeight: CGFloat?, setting: CursorSize) -> CGFloat {
         let base: CGFloat
         if let height = systemPointerHeight, height.isFinite, height > 0 {
-            base = min(height * Tokens.Cursor.systemScale, 13)
+            base = min(height * Tokens.Cursor.systemScale, 10)
         } else {
             base = Tokens.Cursor.size
         }

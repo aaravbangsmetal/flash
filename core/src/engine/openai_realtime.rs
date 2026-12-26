@@ -224,6 +224,15 @@ impl LiveProtocol for OpenAiProtocol {
     fn tool_results(&mut self, outcomes: &[ToolOutcome]) -> Vec<Value> {
         let mut messages: Vec<Value> = Vec::new();
         for outcome in outcomes {
+            let output = tool_result_content(outcome.ok, &outcome.output, outcome.error.as_deref());
+            messages.push(json!({
+                "type": "conversation.item.create",
+                "item": {
+                    "type": "function_call_output",
+                    "call_id": outcome.id,
+                    "output": output
+                }
+            }));
             // A screen.shot result carries an image. Realtime takes the pixels
             // as a user message with input_image; the tool output text stays
             // clean of the base64 payload.
@@ -247,15 +256,6 @@ impl LiveProtocol for OpenAiProtocol {
                     }
                 }));
             }
-            let output = tool_result_content(outcome.ok, &outcome.output, outcome.error.as_deref());
-            messages.push(json!({
-                "type": "conversation.item.create",
-                "item": {
-                    "type": "function_call_output",
-                    "call_id": outcome.id,
-                    "output": output
-                }
-            }));
         }
         messages.push(json!({"type": "response.create"}));
         messages

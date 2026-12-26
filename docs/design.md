@@ -5,7 +5,7 @@ Flash should feel like Apple made it. When in doubt, do what macOS does.
 ## Rules
 
 1. **System controls only.** Use AppKit and SwiftUI controls for buttons, toggles, pickers, text fields, forms, sidebars and menus. Don't draw your own control.
-2. **System materials only.** Use Liquid Glass (`glassEffect`) and the system materials for surfaces. Don't make your own blur, gradient, shadow or border. The exceptions are the notch shape, which is solid black so it joins the hardware notch (see [D6](decisions.md#d6-the-notch-is-home)), and Flash's cursor and its label, which are near-black with a white border and a soft shadow so they read on any background, as a pointer must.
+2. **System materials only.** Use Liquid Glass (`glassEffect`) and the system materials for surfaces. Don't make your own blur, gradient, shadow or border. The exceptions are the notch shape, which is solid black so it joins the hardware notch (see [D6](decisions.md#d6-the-notch-is-home)), and Flash's cursor and its label, which are near-black with a white border so they read on any background, as a pointer must.
 3. **System type and symbols.** SF Pro through text styles (`.body`, `.headline`…), never fixed point sizes. Icons are SF Symbols.
 4. **System colours.** The accent colour and semantic colours (`.primary`, `.secondary`, `.red`…). Never a hex value. User style requests pick from system colours only.
 5. **Tokens, not numbers.** Every size, spacing, radius and duration comes from `Design/Tokens.swift`. A new token is documented on this page in the same pull request.
@@ -63,7 +63,7 @@ The live notch is compact only: it shows state and voice motion, never request t
 - **Lifetime:** marks fade after `marks.lifetime` unless they're pinned.
 - **Restyling:** "bigger", "smaller", "make it red", "move that left" or "pin that" edit marks and on-screen cards in place. Relative moves use `marks.moveStep`; "that" is the item under the pointer, else the newest item.
 - **Answers near the cursor:** a glass card with text-style sizes `s`, `m`, `l` or `xl`. It's measured and placed below and to the right of its anchor, moving left or above when there's no room, and always stays inside the visible frame.
-- **Confirmations at the target:** a glass card `confirm.cardWidth` wide, `confirm.targetGap` below the target (above it near the bottom of the screen), kept `confirm.screenInset` from every edge. It never changes size or opacity.
+- **Confirmations at the target:** a native macOS alert-style panel `confirm.cardWidth` wide with the system window background, a hairline separator and standard buttons, `confirm.targetGap` below the target (above it near the bottom of the screen), kept `confirm.screenInset` from every edge. It never changes size or opacity.
 
 ## No logo
 
@@ -129,9 +129,8 @@ Phase 0 creates `Design/Tokens.swift` with the tokens below. Add new tokens here
 | `notch.closedCornerRadius` | Bottom corners when closed, where the corner growth starts |
 | `notch.contentFadeOut`, `notch.closeHold` | Content fade-out and how long the panel stays up while closing |
 | `notch.levelResponse`, `notch.hideScale` | Easing between level samples and the pill's shrink as it hides |
-| `confirm.cardWidth`, `confirm.targetGap`, `confirm.screenInset` | Confirmation card at its target |
+| `confirm.cardWidth`, `confirm.cornerRadius`, `confirm.targetGap`, `confirm.screenInset` | Confirmation panel at its target |
 | `cursor.systemScale` | Flash's cursor relative to the system arrow |
-| `cursor.shadowRadius`, `cursor.shadowOffset`, `cursor.shadowOpacity` | Pointer shadow |
 | `cursor.rippleFillOpacity` | Faint dark fill inside the click ripple |
 | `marks.haloWidth`, `marks.haloOpacity` | Halo under mark strokes and text |
 | `marks.moveStep` | Distance a relative "move that left/right/up/down" shifts a mark or card |

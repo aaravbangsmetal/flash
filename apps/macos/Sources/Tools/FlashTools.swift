@@ -50,7 +50,7 @@ public enum FlashTools {
             ScreenReadTool(permissions: permissions, store: store, reader: treeReader, sleeper: sleeper)
         )
         registry.register(ScreenShotTool(permissions: permissions, store: screenshots, capturer: screenCapturer))
-        registry.register(PressTool(permissions: permissions, store: store))
+        registry.register(PressTool(permissions: permissions, store: store, driver: driver))
         registry.register(
             SetValueTool(permissions: permissions, store: store, driver: driver, secureInput: secure)
         )
@@ -60,6 +60,10 @@ public enum FlashTools {
         registry.register(KeysTool(permissions: permissions, driver: driver, secureInput: secure))
         registry.register(ScrollTool(permissions: permissions, store: store, driver: driver))
         registry.register(DragTool(permissions: permissions, store: store, driver: driver))
+        registry.register(MoveTool(permissions: permissions, store: store, driver: driver))
+        registry.register(WindowListTool(permissions: permissions))
+        registry.register(WindowArrangeTool(permissions: permissions, sleeper: sleeper))
+        registry.register(WindowFocusTool(permissions: permissions, sleeper: sleeper))
         registry.register(
             AppOpenTool(
                 sleeper: sleeper,
@@ -69,10 +73,9 @@ public enum FlashTools {
         registry.register(URLOpenTool())
         registry.register(CursorPointTool(overlay: overlay))
         registry.register(DrawMarkTool(overlay: overlay))
+        registry.register(DrawTextTool(overlay: overlay))
         registry.register(DrawEditTool(overlay: overlay))
         registry.register(DrawEraseTool(overlay: overlay))
         registry.register(WaitTool(permissions: permissions, store: store, sleeper: sleeper))
-        registry.register(WindowListTool(permissions: permissions))
-        registry.register(WindowArrangeTool(permissions: permissions, sleeper: sleeper))
     }
 }

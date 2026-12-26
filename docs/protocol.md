@@ -137,13 +137,16 @@ Coordinates are global screen points, with the origin at the top-left of the mai
 | `ui.type` | `text` | — |
 | `ui.keys` | `combo` (e.g. `"cmd+shift+t"`) | — |
 | `ui.scroll` | `target?`, `dx`, `dy` | — |
-| `ui.drag` | `from`, `to` | Takeover mode only |
+| `ui.drag` | `from`, `to` | Drags with the real pointer; no confirmation needed |
+| `ui.move` | `target` | Moves the real pointer without clicking |
 | `window.list` | — | Compact text: open apps and their windows with titles, frames and state |
-| `window.arrange` | `layout`, `app?`, `title?` | Moves, resizes, maximizes, minimizes or full-screens a window |
-| `app.open` | `name` or `bundle_id` | — |
-| `url.open` | `url` | — |
+| `window.arrange` | `layout`, `app?`, `title?` | Moves, resizes, centres, maximizes, minimizes or full-screens a window |
+| `window.focus` | `app?`, `title?` | Brings an app or one of its windows to the front |
+| `app.open` | `name` or `bundle_id` | Opens the app, or brings it forward if it is already open |
+| `url.open` | `url` | Opens in a running browser that can handle it, else the default browser |
 | `cursor.point` | `target`, `label?` | Glides Flash's cursor there without acting |
 | `draw.mark` | `id`, `kind`: `arrow`, `circle`, `box`, `highlight` or `text`; `at`, `to?`, `text?`, `style?` | — |
+| `draw.text` | `text`, `at?`, `size?`, `pinned?` | Shows a text card near a target or Flash's cursor |
 | `draw.edit` | `id`, `style?`, `at?`, `color?`, `sizeStep?`, `move?`, `pinned?` | — |
 | `draw.erase` | `id`, `"all"` or `"that"` | — |
 | `wait` | `ms` (at most 5000) or `until`: `{target}` | — |

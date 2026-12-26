@@ -386,7 +386,7 @@ enum OverlayChecks {
         // Rounded foot and wing: their sharp corners are outside the fill.
         try expect(!path.contains(CGPoint(x: 0.5, y: 91.5)), "the foot is rounded")
         try expect(!path.contains(CGPoint(x: 64.5, y: 64.8)), "the wing is rounded")
-        try expect(Tokens.Cursor.border >= 1.5 && Tokens.Cursor.border <= 2, "border is 1.5–2 pt")
+        try expect(Tokens.Cursor.border >= 1 && Tokens.Cursor.border <= 1.5, "border is 1–1.5 pt")
     }
 
     /// The pointer's tip is the hotspot: the path's top-left extreme is the
@@ -422,7 +422,7 @@ enum OverlayChecks {
         )
         try expect(
             CursorMetrics.side(systemPointerHeight: 30, setting: .large)
-                == min(30 * Tokens.Cursor.systemScale, 13) * Tokens.Cursor.largeScale,
+                == min(30 * Tokens.Cursor.systemScale, 10) * Tokens.Cursor.largeScale,
             "the system pointer size scales by the token and setting, capped small"
         )
         try expect(

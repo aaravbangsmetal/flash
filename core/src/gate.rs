@@ -8,7 +8,7 @@
 //! settings say.
 
 use crate::catalog::{self, SafetyCategory, ToolSpec};
-use crate::protocol::{ControlMode, Settings, ToolCall, screen_app, screen_frame};
+use crate::protocol::{Settings, ToolCall, screen_app, screen_frame};
 use serde_json::Value;
 
 /// Asked when an acting step has no app header to say which app it would touch.
@@ -124,18 +124,15 @@ fn is_reference(call: &ToolCall, key: &str) -> bool {
 fn verdict_for(
     spec: &ToolSpec,
     call: &ToolCall,
-    settings: &Settings,
+    _settings: &Settings,
     context: &Context<'_>,
 ) -> Verdict {
     if let Some(category) = ask_first_category(spec, call, context) {
         return Verdict::Ask(question(category).to_owned());
     }
-    match spec.safety {
-        SafetyCategory::Takeover if settings.control_mode != ControlMode::Takeover => {
-            Verdict::Ask(question(SafetyCategory::Takeover).to_owned())
-        }
-        _ => Verdict::Allow,
-    }
+    // Pointer tools such as `ui.drag` move the real pointer without a
+    // confirmation; the asking-first list above is what always asks.
+    Verdict::Allow
 }
 
 fn question(category: SafetyCategory) -> &'static str {
@@ -146,8 +143,10 @@ fn question(category: SafetyCategory) -> &'static str {
         SafetyCategory::Credentials => "Use this password or payment field?",
         SafetyCategory::QuitUnsaved => "Quit this app? Unsaved changes could be lost.",
         SafetyCategory::Shell => "Run this shell command?",
-        SafetyCategory::Takeover => "Take over the mouse?",
-        SafetyCategory::Read | SafetyCategory::Screen | SafetyCategory::Act => "",
+        SafetyCategory::Read
+        | SafetyCategory::Screen
+        | SafetyCategory::Act
+        | SafetyCategory::Takeover => "",
     }
 }
 
@@ -608,6 +607,7 @@ fn is_web_url(call: &ToolCall) -> bool {
 mod tests {
     use super::*;
     use crate::catalog::InstantRule;
+    use crate::protocol::ControlMode;
     use serde_json::json;
 
     fn call(name: &str, args: Value) -> ToolCall {
@@ -654,15 +654,12 @@ mod tests {
     }
 
     #[test]
-    fn takeover_tools_ask_unless_takeover_is_on() {
+    fn pointer_tools_do_not_ask_for_takeover() {
         let drag = call(
             "ui.drag",
             json!({"from": {"x": 1, "y": 2}, "to": {"x": 3, "y": 4}}),
         );
-        assert_eq!(
-            check(&drag, &Settings::default()),
-            Verdict::Ask("Take over the mouse?".into())
-        );
+        assert_eq!(check(&drag, &Settings::default()), Verdict::Allow);
         let takeover = Settings {
             control_mode: ControlMode::Takeover,
             ..Settings::default()

@@ -35,6 +35,9 @@ public final class ScrollTool: ToolHandling {
             guard let center = await AXTarget.center(of: target, in: store) else {
                 return .badArguments("target not found")
             }
+            if case .element(let reference) = target {
+                await AXTarget.activate(reference: reference, in: store)
+            }
             point = center
         }
         guard driver.scroll(at: point, dx: dx, dy: dy) else {

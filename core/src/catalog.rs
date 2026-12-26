@@ -104,7 +104,7 @@ fn specs() -> Vec<ToolSpec> {
     vec![
         ToolSpec {
             name: "screen.read",
-            description: "Read the front window, or a named app, as compact Accessibility text.",
+            description: "Read the front window, or a named running app, as compact Accessibility text. Call window_list first if unsure which app is open.",
             args_schema: json!({
                 "type": "object",
                 "properties": {
@@ -227,13 +227,24 @@ fn specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "ui.drag",
-            description: "Drag from one point to another. Takeover mode only.",
+            description: "Drag from one point to another with the real pointer.",
             args_schema: json!({
                 "type": "object",
                 "properties": {"from": target(), "to": target()},
                 "required": ["from", "to"]
             }),
             safety: SafetyCategory::Takeover,
+            instant: Vec::new(),
+        },
+        ToolSpec {
+            name: "ui.move",
+            description: "Move the real pointer to a target without clicking.",
+            args_schema: json!({
+                "type": "object",
+                "properties": {"target": target()},
+                "required": ["target"]
+            }),
+            safety: SafetyCategory::Act,
             instant: Vec::new(),
         },
         ToolSpec {
@@ -259,8 +270,21 @@ fn specs() -> Vec<ToolSpec> {
             instant: Vec::new(),
         },
         ToolSpec {
+            name: "window.focus",
+            description: "Bring an app or one of its windows to the front. Give the app name (or omit for the frontmost app) and optionally part of a window title.",
+            args_schema: json!({
+                "type": "object",
+                "properties": {
+                    "app": {"type": "string", "description": "App name from window_list; omit for the frontmost app."},
+                    "title": {"type": "string", "description": "Part of the window title when the app has several windows."}
+                }
+            }),
+            safety: SafetyCategory::Act,
+            instant: Vec::new(),
+        },
+        ToolSpec {
             name: "app.open",
-            description: "Open an app and bring it to the front. Give name or bundle_id, not both.",
+            description: "Open an app and bring it to the front. An app that is already open is brought forward instead of opened again. Give name or bundle_id, not both.",
             // Exactly one of the two is required. Providers reject `oneOf` at
             // the top of a tool schema, so the description says it instead
             // and the app checks it.
@@ -289,7 +313,7 @@ fn specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "url.open",
-            description: "Open a URL in the default browser.",
+            description: "Open a URL in the running browser that can handle it, else the default browser.",
             args_schema: json!({
                 "type": "object",
                 "properties": {"url": {"type": "string"}},
@@ -323,6 +347,22 @@ fn specs() -> Vec<ToolSpec> {
                     "style": style()
                 },
                 "required": ["id", "kind", "at"]
+            }),
+            safety: SafetyCategory::Act,
+            instant: Vec::new(),
+        },
+        ToolSpec {
+            name: "draw.text",
+            description: "Show a text card on screen near a target or Flash's cursor. Use it to write a note, answer or label the user should read.",
+            args_schema: json!({
+                "type": "object",
+                "properties": {
+                    "text": {"type": "string"},
+                    "at": target(),
+                    "size": {"type": "string", "enum": ["s", "m", "l", "xl"]},
+                    "pinned": {"type": "boolean"}
+                },
+                "required": ["text"]
             }),
             safety: SafetyCategory::Act,
             instant: Vec::new(),
@@ -597,6 +637,21 @@ pub fn label(call: &ToolCall) -> String {
             (None, Some(layout)) => format!("Arrange the window ({layout})"),
             _ => "Arrange the window".to_owned(),
         },
+        "window.focus" => match arg("app") {
+            Some(app) => format!("Focus {app}"),
+            None => "Focus the window".to_owned(),
+        },
+        "ui.move" => "Move the pointer".to_owned(),
+        "ui.click" => "Click".to_owned(),
+        "ui.press" => "Press".to_owned(),
+        "ui.type" => "Type".to_owned(),
+        "ui.keys" => "Press keys".to_owned(),
+        "ui.set_value" => "Set text".to_owned(),
+        "ui.focus" => "Focus".to_owned(),
+        "ui.drag" => "Drag".to_owned(),
+        "cursor.point" => "Point".to_owned(),
+        "draw.mark" => "Draw".to_owned(),
+        "draw.text" => "Write on screen".to_owned(),
         "draw.edit" => edit_label(call),
         "draw.erase" => match arg("id") {
             Some("that") => "Close that".to_owned(),
@@ -641,12 +696,15 @@ mod tests {
             "ui.keys",
             "ui.scroll",
             "ui.drag",
+            "ui.move",
             "window.list",
             "window.arrange",
+            "window.focus",
             "app.open",
             "url.open",
             "cursor.point",
             "draw.mark",
+            "draw.text",
             "draw.edit",
             "draw.erase",
             "wait",
