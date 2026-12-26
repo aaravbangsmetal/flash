@@ -8,7 +8,7 @@ public struct PermissionsPanel: View {
     /// The footer copy. Accessibility applies live; only Screen Recording may
     /// wait for a relaunch (issue #41).
     public static let footerText = """
-    Flash checks these while this page is open, so a row turns green as soon as you allow it in System Settings. Accessibility applies right away. Screen Recording may need Flash to restart.
+    Flash checks these while this page is open, so a row turns green as soon as you allow it in System Settings. Accessibility applies right away. Screen Recording may need Flash to restart. If Flash isn't listed for Screen Recording, add this app with + in that list.
     """
 
     @State private var model: PermissionsModel

@@ -184,13 +184,22 @@ public final class SystemPermissionService: PermissionService {
             _ = AXIsProcessTrustedWithOptions(options)
         case .screenRecording:
             _ = CGRequestScreenCaptureAccess()
-            // Calling ScreenCaptureKit registers Flash in the System Settings
-            // list and shows the screen-recording prompt when macOS has not
-            // asked yet.
-            _ = try? await SCShareableContent.excludingDesktopWindows(
+            // A real capture attempt is what makes TCC list Flash in System
+            // Settings and show its prompt. Listing shareable content alone
+            // does not register the app, so ask for a tiny screenshot too.
+            if let content = try? await SCShareableContent.excludingDesktopWindows(
                 false,
                 onScreenWindowsOnly: true
-            )
+            ), let display = content.displays.first {
+                let configuration = SCStreamConfiguration()
+                configuration.width = 2
+                configuration.height = 2
+                let filter = SCContentFilter(display: display, excludingWindows: [])
+                _ = try? await SCScreenshotManager.captureImage(
+                    contentFilter: filter,
+                    configuration: configuration
+                )
+            }
         case .microphone:
             // Both handlers run on system queues; see CallbackBridge.
             _ = await CallbackBridge.value { done in
