@@ -18,8 +18,12 @@ public final class BrainSettings: BrainSettingsProviding {
 
     public func currentBrain() -> BrainConfigMessage? {
         let kind = SettingsKeys.defaultBrainKind.read(from: defaults)
-        let model = SettingsKeys.fastModel.read(from: defaults)
-        guard !model.isEmpty else { return nil }
+        // Codex uses the user's own signed-in CLI and never takes a model
+        // choice, so Settings has no model picker for it. Every other route
+        // needs a provider model before it can send a turn.
+        let usesCLI = kind == .codex
+        let model = usesCLI ? "" : SettingsKeys.fastModel.read(from: defaults)
+        guard usesCLI || !model.isEmpty else { return nil }
         // Settings only offers a base URL for OpenAI-compatible brains. The
         // stored one must never travel with another provider's key.
         let stored = SettingsKeys.baseURL.read(from: defaults).trimmingCharacters(in: .whitespacesAndNewlines)

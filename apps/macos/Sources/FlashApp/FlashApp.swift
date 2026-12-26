@@ -35,9 +35,7 @@ struct FlashApp: App {
             }
             .disabled(!coordinator.isSessionOpen)
             Divider()
-            SettingsLink {
-                Text("Settings…")
-            }
+            SettingsMenuButton()
             Divider()
             Button("Quit Flash") {
                 coordinator.stopSession(.quit)
@@ -61,6 +59,7 @@ struct FlashApp: App {
             ) {
                 coordinator.configChanged()
             }
+            .background(SettingsWindowAccessor())
         }
 
         OnboardingScene(

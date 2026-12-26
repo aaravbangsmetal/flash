@@ -1072,6 +1072,7 @@ private final class AudioTapState: @unchecked Sendable {
     private let continuation: AsyncStream<AnalyzerInput>.Continuation
     private let onLevels: @Sendable ([Float], TimeInterval, TimeInterval) -> Void
     private var framesFed: Int64 = 0
+    private var outputFramesFed: Int64 = 0
 
     init(
         converter: AVAudioConverter,
@@ -1090,7 +1091,6 @@ private final class AudioTapState: @unchecked Sendable {
     func process(_ buffer: AVAudioPCMBuffer) {
         let frameCount = Int(buffer.frameLength)
         guard frameCount > 0, inputSampleRate > 0 else { return }
-        let startTime = Double(framesFed) / inputSampleRate
         let endTime = Double(framesFed + Int64(frameCount)) / inputSampleRate
         framesFed += Int64(frameCount)
 
@@ -1120,7 +1120,15 @@ private final class AudioTapState: @unchecked Sendable {
             return buffer
         }
         guard conversionError == nil, status != .error, output.frameLength > 0 else { return }
-        let start = CMTime(seconds: startTime, preferredTimescale: 600)
+        // Resampling produces a slightly different frame count per buffer. The
+        // analyzer rejects any gap between the timestamps of consecutive
+        // inputs, so stamp each buffer from the output frames actually sent
+        // rather than the input clock.
+        let start = CMTime(
+            value: outputFramesFed,
+            timescale: CMTimeScale(outputFormat.sampleRate)
+        )
+        outputFramesFed += Int64(output.frameLength)
         continuation.yield(AnalyzerInput(buffer: output, bufferStartTime: start))
     }
 }
