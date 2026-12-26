@@ -199,16 +199,21 @@ fn render_contents(history: &[HistoryItem]) -> Vec<Value> {
                 let Some(name) = names.get(id) else {
                     continue;
                 };
-                push_parts(
-                    &mut contents,
-                    "user",
-                    vec![json!({
-                        "functionResponse": {
-                            "name": name,
-                            "response": {"content": tool_result_content(*ok, output, error.as_deref())},
+                let mut parts = vec![json!({
+                    "functionResponse": {
+                        "name": name,
+                        "response": {"content": tool_result_content(*ok, output, error.as_deref())},
+                    }
+                })];
+                if let Some(image) = prompt::tool_image(output) {
+                    parts.push(json!({
+                        "inlineData": {
+                            "mimeType": image.media_type,
+                            "data": image.data,
                         }
-                    })],
-                );
+                    }));
+                }
+                push_parts(&mut contents, "user", parts);
             }
         }
     }

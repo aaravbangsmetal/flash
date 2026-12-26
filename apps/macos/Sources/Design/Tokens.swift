@@ -165,6 +165,8 @@ public enum Tokens {
         public static let increasedContrastScale: CGFloat = 1.5
         /// Maximum width of an on-screen text card.
         public static let textWidth: CGFloat = 280
+        /// Distance a relative "move that left/right/up/down" shifts a mark or card.
+        public static let moveStep: CGFloat = 48
         /// Contrasting halo under strokes and text so marks read on any background.
         public static let haloWidth: CGFloat = 2
         public static let haloOpacity: Double = 0.7

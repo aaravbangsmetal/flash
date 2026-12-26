@@ -213,6 +213,20 @@ fn render_messages(history: &[HistoryItem]) -> Vec<Value> {
                         "is_error": !ok,
                     }),
                 );
+                if let Some(image) = prompt::tool_image(output) {
+                    push_block(
+                        &mut messages,
+                        "user",
+                        json!({
+                            "type": "image",
+                            "source": {
+                                "type": "base64",
+                                "media_type": image.media_type,
+                                "data": image.data,
+                            },
+                        }),
+                    );
+                }
             }
         }
     }

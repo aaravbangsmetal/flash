@@ -6,7 +6,7 @@ use crate::catalog::ToolSpec;
 use crate::engine::http::{HttpRequest, Transport};
 use crate::engine::sse::SseParser;
 use crate::engine::{EngineError, EngineEvent, ToolOutcome, Turn};
-use crate::prompt::TurnContext;
+use crate::prompt::{self, TurnContext};
 use crate::protocol::{BrainConfig, ErrorCode, ToolCall};
 use futures_util::StreamExt;
 use serde_json::Value;
@@ -39,6 +39,13 @@ pub enum HistoryItem {
 /// The text a provider gets for one tool result. Never empty: Anthropic
 /// rejects empty text blocks, and "ok" tells any model the step worked.
 pub fn tool_result_content(ok: bool, output: &Value, error: Option<&str>) -> String {
+    let cleaned;
+    let output = if output.get(prompt::SCREENSHOT_KEY).is_some() {
+        cleaned = prompt::without_screenshot(output);
+        &cleaned
+    } else {
+        output
+    };
     if !ok {
         let detail = match output {
             Value::Object(map) => map
@@ -883,6 +890,23 @@ pub(crate) fn header_value_is_safe(value: &str) -> bool {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn tool_result_content_drops_an_attached_screenshot_from_text() {
+        let output = serde_json::json!({
+            "text": "app \"Canvas\" com.example.canvas",
+            "screenshot": {"media_type": "image/png", "data": "ZmFrZQ=="}
+        });
+        assert_eq!(
+            tool_result_content(true, &output, None),
+            "app \"Canvas\" com.example.canvas"
+        );
+        let detail = serde_json::json!({
+            "text": "no elements",
+            "screenshot": {"media_type": "image/png", "data": "ZmFrZQ=="}
+        });
+        assert_eq!(tool_result_content(true, &detail, None), "no elements");
+    }
 
     #[test]
     fn tool_result_content_keeps_strings_and_encodes_other_json() {

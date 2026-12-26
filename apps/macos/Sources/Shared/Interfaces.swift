@@ -43,7 +43,10 @@ public protocol OverlayPresenting: AnyObject {
     func ripple(at point: CGPoint)
     func mark(_ mark: DrawMark)
     func edit(id: String, style: DrawStyle?, at: ScreenTarget?)
-    /// Erases one mark, or every mark when `id` is nil.
+    /// Restyles, moves or pins a mark or card. `id` may be `"that"` for the
+    /// item under the user's pointer, else the newest item.
+    func edit(_ change: OverlayEdit)
+    /// Erases one mark, `"that"` for the item under the pointer, or every mark when `id` is nil.
     func erase(id: String?)
     func showText(_ text: String, near target: ScreenTarget?, size: TextSize, pinned: Bool)
     /// Hides Flash's cursor and its label when a session ends.
@@ -52,6 +55,54 @@ public protocol OverlayPresenting: AnyObject {
 
 public extension OverlayPresenting {
     func hide() {}
+    /// Test doubles and older shells need only the plain style edit.
+    func edit(_ change: OverlayEdit) {
+        if change.style != nil || change.at != nil {
+            edit(id: change.id, style: change.style, at: change.at)
+        }
+    }
+}
+
+/// How a spoken restyle moves an item: a fixed step in one direction, or to
+/// where the user's pointer is.
+public enum OverlayMove: String, Equatable, Sendable {
+    case left
+    case right
+    case up
+    case down
+    case pointer
+}
+
+/// One restyle, move or pin request for a mark or on-screen card.
+public struct OverlayEdit: Equatable, Sendable {
+    /// A mark or card id, or `"that"` for the item under the pointer, else the newest.
+    public var id: String
+    public var style: DrawStyle?
+    /// A system colour name; keeps the current size.
+    public var color: String?
+    public var at: ScreenTarget?
+    public var move: OverlayMove?
+    /// Grow (1) or shrink (-1) one size step.
+    public var sizeStep: Int?
+    public var pinned: Bool?
+
+    public init(
+        id: String,
+        style: DrawStyle? = nil,
+        color: String? = nil,
+        at: ScreenTarget? = nil,
+        move: OverlayMove? = nil,
+        sizeStep: Int? = nil,
+        pinned: Bool? = nil
+    ) {
+        self.id = id
+        self.style = style
+        self.color = color
+        self.at = at
+        self.move = move
+        self.sizeStep = sizeStep
+        self.pinned = pinned
+    }
 }
 
 public enum DrawKind: String, Sendable, CaseIterable {

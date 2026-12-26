@@ -116,6 +116,10 @@ public final class OverlayPresenter: NSObject, OverlayPresenting {
     }
 
     public func edit(id: String, style: DrawStyle?, at target: ScreenTarget?) {
+        if id == "that" || id == "it" {
+            edit(OverlayEdit(id: "that", style: style, at: target))
+            return
+        }
         var anchor: CGPoint?
         if let target {
             guard let point = resolvedPoint(target) else { return }
@@ -128,7 +132,37 @@ public final class OverlayPresenter: NSObject, OverlayPresenting {
         scheduleWake()
     }
 
+    public func edit(_ change: OverlayEdit) {
+        var resolved = change
+        if change.id == "it" {
+            resolved.id = "that"
+        }
+        if let target = change.at {
+            guard let point = resolvedPoint(target) else { return }
+            resolved.at = .point(point)
+        }
+        let pointer = pointerProvider()
+        let screen = pointer.flatMap { OverlayGeometry.screen(containing: $0, in: screens) }
+            ?? OverlayGeometry.nearestScreen(to: pointer ?? .zero, in: screens)
+        let now = Date()
+        model.update {
+            _ = $0.edit(resolved, pointer: pointer, on: screen, now: now)
+        }
+        scheduleWake()
+    }
+
     public func erase(id: String?) {
+        if id == "that" || id == "it" {
+            let pointer = pointerProvider()
+            let screen = pointer.flatMap { OverlayGeometry.screen(containing: $0, in: screens) }
+                ?? OverlayGeometry.nearestScreen(to: pointer ?? .zero, in: screens)
+            let now = Date()
+            model.update {
+                _ = $0.eraseTarget("that", pointer: pointer, on: screen, now: now)
+            }
+            scheduleWake()
+            return
+        }
         model.update { $0.erase(id: id) }
         scheduleWake()
     }

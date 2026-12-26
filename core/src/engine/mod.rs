@@ -130,6 +130,20 @@ pub trait Engine: Send {
     }
 }
 
+/// Routes whose text engine can carry a screenshot image in a tool result.
+/// Codex and the live engines take no screenshots this way.
+pub fn takes_image(kind: BrainKind) -> bool {
+    matches!(
+        kind,
+        BrainKind::OpenaiCompatible
+            | BrainKind::Anthropic
+            | BrainKind::Gemini
+            | BrainKind::Bedrock
+            | BrainKind::Vertex
+            | BrainKind::AzureOpenai
+    )
+}
+
 /// Routes that keep a live audio connection open for the whole session.
 pub fn is_live(kind: BrainKind) -> bool {
     matches!(kind, BrainKind::OpenaiRealtime | BrainKind::GeminiLive)
@@ -310,6 +324,19 @@ mod tests {
             api_key: None,
             ..BrainConfig::default()
         }
+    }
+
+    #[test]
+    fn text_routes_take_screenshots_and_live_routes_do_not() {
+        assert!(takes_image(BrainKind::OpenaiCompatible));
+        assert!(takes_image(BrainKind::Anthropic));
+        assert!(takes_image(BrainKind::Gemini));
+        assert!(takes_image(BrainKind::Bedrock));
+        assert!(takes_image(BrainKind::Vertex));
+        assert!(takes_image(BrainKind::AzureOpenai));
+        assert!(!takes_image(BrainKind::Codex));
+        assert!(!takes_image(BrainKind::OpenaiRealtime));
+        assert!(!takes_image(BrainKind::GeminiLive));
     }
 
     #[test]

@@ -337,6 +337,265 @@ public struct OverlayContents: Equatable, Sendable {
         return id
     }
 
+    // MARK: Restyling by voice
+
+    /// Resolves a restyle reference. `"that"` is the item under the user's
+    /// pointer when there is one, else the newest mark or on-screen card.
+    public func targetID(
+        _ reference: String,
+        pointer: CGPoint?,
+        on screen: OverlayScreen?,
+        now: Date
+    ) -> String? {
+        guard reference == "that" || reference == "it" else {
+            let known = marks.contains { $0.id == reference } || texts.contains { $0.id == reference }
+            return known ? reference : nil
+        }
+        var candidates: [(id: String, createdAt: Date, isText: Bool, order: Int, bounds: CGRect)] = []
+        for (order, mark) in marks.enumerated() where isAlive(mark.expiresAt, now: now) {
+            candidates.append((
+                id: mark.id,
+                createdAt: mark.createdAt,
+                isText: false,
+                order: order,
+                bounds: markBounds(mark)
+            ))
+        }
+        for (order, text) in texts.enumerated() where isAlive(text.expiresAt, now: now) {
+            candidates.append((
+                id: text.id,
+                createdAt: text.createdAt,
+                isText: true,
+                order: order,
+                bounds: cardBounds(text, on: screen)
+            ))
+        }
+        func newer(
+            _ first: (id: String, createdAt: Date, isText: Bool, order: Int, bounds: CGRect),
+            _ second: (id: String, createdAt: Date, isText: Bool, order: Int, bounds: CGRect)
+        ) -> Bool {
+            if first.createdAt != second.createdAt {
+                return first.createdAt > second.createdAt
+            }
+            if first.isText != second.isText {
+                return first.isText
+            }
+            return first.order > second.order
+        }
+        let under = pointer.map { point in
+            candidates.filter { $0.bounds.contains(point) }
+        } ?? []
+        let pool = under.isEmpty ? candidates : under
+        var best: (id: String, createdAt: Date, isText: Bool, order: Int, bounds: CGRect)?
+        for candidate in pool {
+            if let current = best {
+                if newer(candidate, current) { best = candidate }
+            } else {
+                best = candidate
+            }
+        }
+        return best?.id
+    }
+
+    /// Erases the item a restyle reference names, resolving `"that"` like
+    /// `targetID`. Returns false when there is nothing to erase.
+    @discardableResult
+    public mutating func eraseTarget(
+        _ reference: String,
+        pointer: CGPoint?,
+        on screen: OverlayScreen? = nil,
+        now: Date
+    ) -> Bool {
+        guard let id = targetID(reference, pointer: pointer, on: screen, now: now) else {
+            return false
+        }
+        erase(id: id)
+        return true
+    }
+
+    /// Restyles, moves or pins a mark or on-screen card. Returns false when
+    /// there is no target.
+    @discardableResult
+    public mutating func edit(
+        _ change: OverlayEdit,
+        pointer: CGPoint?,
+        on screen: OverlayScreen? = nil,
+        now: Date
+    ) -> Bool {
+        guard let id = targetID(change.id, pointer: pointer, on: screen, now: now) else {
+            return false
+        }
+        var anchor: CGPoint?
+        if case .point(let point)? = change.at {
+            anchor = point
+        }
+        if let index = marks.firstIndex(where: { $0.id == id }) {
+            if let style = change.style {
+                marks[index].style = style.normalized
+            }
+            if let color = change.color, let named = namedColor(color) {
+                marks[index].style.color = named.rawValue
+            }
+            if let step = change.sizeStep, step != 0 {
+                marks[index].style.size = steppedSize(marks[index].style.size, by: step)
+            }
+            if let pinned = change.pinned {
+                marks[index].pinned = pinned
+                marks[index].expiresAt = pinned ? nil : now.addingTimeInterval(Tokens.Marks.lifetime)
+            }
+            if let move = change.move {
+                switch move {
+                case .pointer:
+                    if let pointer {
+                        translateMark(at: index, dx: pointer.x - marks[index].at.x, dy: pointer.y - marks[index].at.y)
+                    }
+                case .left:
+                    translateMark(at: index, dx: -Tokens.Marks.moveStep, dy: 0)
+                case .right:
+                    translateMark(at: index, dx: Tokens.Marks.moveStep, dy: 0)
+                case .up:
+                    translateMark(at: index, dx: 0, dy: -Tokens.Marks.moveStep)
+                case .down:
+                    translateMark(at: index, dx: 0, dy: Tokens.Marks.moveStep)
+                }
+            }
+            if let anchor {
+                translateMark(at: index, dx: anchor.x - marks[index].at.x, dy: anchor.y - marks[index].at.y)
+            }
+            return true
+        }
+        if let index = texts.firstIndex(where: { $0.id == id }) {
+            if let style = change.style {
+                let normalized = style.normalized
+                texts[index].size = normalized.size
+                texts[index].color = normalized.systemColor
+            }
+            if let color = change.color, let named = namedColor(color) {
+                texts[index].color = named
+            }
+            if let step = change.sizeStep, step != 0 {
+                texts[index].size = steppedSize(texts[index].size, by: step)
+            }
+            if let pinned = change.pinned {
+                texts[index].pinned = pinned
+                texts[index].expiresAt = pinned ? nil : now.addingTimeInterval(Tokens.Marks.lifetime)
+            }
+            if let move = change.move {
+                switch move {
+                case .pointer:
+                    if let pointer {
+                        texts[index].anchor = pointer
+                    }
+                case .left:
+                    texts[index].anchor.x -= Tokens.Marks.moveStep
+                case .right:
+                    texts[index].anchor.x += Tokens.Marks.moveStep
+                case .up:
+                    texts[index].anchor.y -= Tokens.Marks.moveStep
+                case .down:
+                    texts[index].anchor.y += Tokens.Marks.moveStep
+                }
+            }
+            if let anchor {
+                texts[index].anchor = anchor
+            }
+            return true
+        }
+        return false
+    }
+
+    private mutating func translateMark(at index: Int, dx: CGFloat, dy: CGFloat) {
+        marks[index].at = CGPoint(x: marks[index].at.x + dx, y: marks[index].at.y + dy)
+        if let to = marks[index].to {
+            marks[index].to = CGPoint(x: to.x + dx, y: to.y + dy)
+        }
+    }
+
+    private func isAlive(_ expiresAt: Date?, now: Date) -> Bool {
+        guard let expiresAt else { return true }
+        return now < expiresAt
+    }
+
+    private func markBounds(_ mark: OverlayMark) -> CGRect {
+        let stroke = CursorMotion.markStroke(for: mark.style.size)
+        let margin = stroke / 2 + Tokens.Marks.haloWidth
+        let rect: CGRect
+        switch mark.kind {
+        case .arrow:
+            guard let to = mark.to else {
+                let head = CursorMotion.arrowHeadLength(for: mark.style.size)
+                return CGRect(x: mark.at.x, y: mark.at.y, width: stroke, height: stroke)
+                    .insetBy(dx: -head, dy: -head)
+            }
+            rect = MarkGeometry.arrowPath(
+                from: mark.at,
+                to: to,
+                headLength: CursorMotion.arrowHeadLength(for: mark.style.size),
+                headAngleDegrees: Tokens.Marks.arrowHeadAngle
+            ).boundingBoxOfPath
+        case .circle:
+            rect = MarkGeometry.circleRect(center: mark.at, edge: mark.to, minimumRadius: stroke)
+        case .box, .highlight:
+            rect = MarkGeometry.rect(from: mark.at, to: mark.to, minimum: stroke)
+        case .text:
+            let text = mark.text ?? ""
+            let scale = CursorMotion.markScale(for: mark.style.size)
+            let width = min(
+                Tokens.Marks.textWidth,
+                max(Tokens.Spacing.xl, CGFloat(text.count) * Tokens.Spacing.s * scale)
+            )
+            let height = Tokens.Spacing.xl * scale
+            rect = CGRect(x: mark.at.x, y: mark.at.y, width: width, height: height)
+        }
+        return rect.insetBy(dx: -margin, dy: -margin)
+    }
+
+    private func cardBounds(_ text: OverlayText, on screen: OverlayScreen?) -> CGRect {
+        let size = estimatedCardSize(text)
+        if let screen {
+            let local = OverlayLayout.textFrame(anchor: text.anchor, cardSize: size, on: screen)
+            return local.offsetBy(dx: screen.frame.minX, dy: screen.frame.minY)
+        }
+        return CGRect(
+            x: text.anchor.x + Tokens.Spacing.m,
+            y: text.anchor.y + Tokens.Spacing.m,
+            width: size.width,
+            height: size.height
+        )
+    }
+
+    private func estimatedCardSize(_ text: OverlayText) -> CGSize {
+        let scale: CGFloat
+        switch text.size {
+        case .small:
+            scale = Tokens.Marks.sizeSmallScale
+        case .medium:
+            scale = Tokens.Marks.sizeMediumScale
+        case .large:
+            scale = Tokens.Marks.sizeLargeScale
+        case .extraLarge:
+            scale = Tokens.Marks.sizeExtraLargeScale
+        }
+        let effective = max(scale, 1)
+        let lineHeight = Tokens.Spacing.xl * effective
+        let perLine = max(1, Int(Tokens.Marks.textWidth / (Tokens.Spacing.s * effective)))
+        let lines = max(1, (text.text.count + perLine - 1) / perLine)
+        let height = CGFloat(lines) * lineHeight + Tokens.Spacing.m * 2
+        return CGSize(width: Tokens.Marks.textWidth, height: height)
+    }
+
+    private func namedColor(_ raw: String) -> SystemColorName? {
+        let name = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return SystemColorName.allCases.first { $0.rawValue == name }
+    }
+
+    private func steppedSize(_ size: TextSize, by step: Int) -> TextSize {
+        let all = TextSize.allCases
+        guard let index = all.firstIndex(of: size) else { return size }
+        let next = min(max(index + step, 0), all.count - 1)
+        return all[next]
+    }
+
     // MARK: Time
 
     /// Removes expired marks, texts and ripples, and settles a finished

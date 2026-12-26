@@ -142,11 +142,13 @@ Coordinates are global screen points, with the origin at the top-left of the mai
 | `url.open` | `url` | — |
 | `cursor.point` | `target`, `label?` | Glides Flash's cursor there without acting |
 | `draw.mark` | `id`, `kind`: `arrow`, `circle`, `box`, `highlight` or `text`; `at`, `to?`, `text?`, `style?` | — |
-| `draw.edit` | `id`, `style?`, `at?` | — |
-| `draw.erase` | `id` or `"all"` | — |
+| `draw.edit` | `id`, `style?`, `at?`, `color?`, `sizeStep?`, `move?`, `pinned?` | — |
+| `draw.erase` | `id`, `"all"` or `"that"` | — |
 | `wait` | `ms` (at most 5000) or `until`: `{target}` | — |
 
 `style` is `{size: "s"|"m"|"l"|"xl", color: <system colour name>}`. Raw values are never accepted; see [design](design.md).
+
+For `draw.edit`, `id` (and `draw.erase`'s `id`) may be `"that"`: the app resolves it to the mark or on-screen card under the user's pointer, else the newest item. `color` is a system colour name and keeps the current size; `sizeStep` is `1` (grow) or `-1` (shrink); `move` is `left`, `right`, `up` or `down` (one step) or `pointer` (to the user's pointer); `pinned` pins (`true`) or unpins (`false`) the item. These optional fields are how the instant restyle commands reach the app without a model, and the safety gate still checks the call.
 
 ### Screen frames
 

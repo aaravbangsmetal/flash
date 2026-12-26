@@ -70,7 +70,7 @@ These rules come before features. A change that breaks one needs a [decision](de
 3. **Act on each tool call the moment it's complete.** Never wait for the whole reply. The step parser streams.
 4. **Keep everything warm.** The engine connection opens when a session starts. Codex is started when its config arrives and kept warm until the route changes, and the next conversation is prepared while idle.
 5. **Small, cacheable prompts.** Fixed instructions and the tool catalog come first, so providers can cache them. The changing state (the screen as text, the last steps) comes last.
-6. **Text before pixels.** Send the Accessibility text of the screen. Add an image only when the text isn't enough.
+6. **Text before pixels.** Send the Accessibility text of the screen. Add an image only when the text isn't enough: when `screen.read` returns no elements or only a window (as canvases do), the core requests `screen.shot` once through the gate and sends the image to a vision-capable text route (OpenAI-compatible, Anthropic, Gemini, Vertex, Bedrock, Azure OpenAI). Codex and the live engines don't take screenshots this way. Images are untrusted, capped at 5 MiB and never logged.
 7. **Short replies.** Use the shortest tool-call format, low reasoning effort for the fast model, and speak the first sentence as soon as it exists.
 8. **Safety in microseconds.** The safety gate is local rules, not a model. Flash's cursor starts flying while the gate checks.
 
