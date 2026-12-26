@@ -81,7 +81,7 @@ The window works like System Settings:
 |---|---|
 | General | Start key, launch at login, session timeout |
 | Brains | Accounts and keys, default engine, fast and smart model, test connection |
-| Voice | Speech to text, voice, speak answers, interrupting |
+| Voice | Speech to text (on-device or cloud), voice (system or provider), provider keys, speak answers, interrupting, live screen frames |
 | Look | Answer with, cursor size, text size, notch animation |
 | Control | Background or takeover, apps Flash must never touch |
 | Permissions | Live status of each permission, with a button to fix it |

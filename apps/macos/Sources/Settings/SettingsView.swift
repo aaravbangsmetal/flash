@@ -50,6 +50,7 @@ public struct SettingsView: View {
     @State private var brain: BrainSetupModel
     @State private var selection: SettingsSection? = .general
 
+    private let voiceProvider: VoiceProviderModel
     private let coreVersion: String
     private let permissionService: any PermissionService
     private let voiceCatalog: any VoiceCatalog
@@ -76,7 +77,8 @@ public struct SettingsView: View {
             history: SystemHistoryClearer(),
             appInfo: .current,
             sectionRequest: sectionRequest,
-            sectionRequestGeneration: sectionRequestGeneration
+            sectionRequestGeneration: sectionRequestGeneration,
+            voiceProvider: VoiceProviderModel(onChange: onSettingsChanged)
         )
     }
 
@@ -90,10 +92,12 @@ public struct SettingsView: View {
         history: any HistoryClearing,
         appInfo: AppInfo,
         sectionRequest: SettingsSection? = nil,
-        sectionRequestGeneration: Int = 0
+        sectionRequestGeneration: Int = 0,
+        voiceProvider: VoiceProviderModel? = nil
     ) {
         _model = State(initialValue: model)
         _brain = State(initialValue: brain)
+        self.voiceProvider = voiceProvider ?? VoiceProviderModel()
         self.coreVersion = coreVersion
         self.permissionService = permissionService
         self.voiceCatalog = voiceCatalog
@@ -136,7 +140,7 @@ public struct SettingsView: View {
         case .brains:
             BrainSetupPanel(model: brain)
         case .voice:
-            VoiceSettingsPage(model: model, catalog: voiceCatalog)
+            VoiceSettingsPage(model: model, catalog: voiceCatalog, provider: voiceProvider)
         case .look:
             LookSettingsPage(model: model)
         case .control:

@@ -31,9 +31,16 @@ A brain is the model Flash thinks with. Every route uses the same tools, safety 
 
 | | Default | Options |
 |---|---|---|
-| Speech to text | Apple's on-device `SpeechAnalyzer` (free, private, streams) | A cloud speech key, or a local model (phase 2) |
-| Speech out | Apple's system voices | A voice provider key (phase 2) |
-| Live engines | Their own audio in and out | — |
+| Speech to text | Apple's on-device `SpeechAnalyzer` (free, private, streams) | A cloud speech provider through the core (`speech.transcribe` / `speech.transcript`) |
+| Speech out | Apple's system voices | A provider voice through the core (`speech.synthesize` / `speech.audio`) |
+| Live engines | Their own audio in and out | Gemini Live can also take a low-rate screen frame feed (`user.frame`) |
+
+- **On-device stays the default.** Apple's speech and system voices never leave the Mac and never use the cloud speech messages.
+- **Cloud speech goes through the core.** Settings › Voice picks on-device Apple speech or a cloud speech-to-text provider, and a system voice or a provider voice. Keys live in the Keychain under `speech.transcribe` and `speech.synthesize`, travel only in `config.speech`, and stay in core memory. Model and voice ids are the user's provider values; Flash ships no built-in list. A failed request shows one safe line with a provider error code (and HTTP status when there was one), never provider text, a URL or a key.
+- **Cloud speech-to-text** records each turn as 16 kHz mono PCM16. The same pause detector ends the turn (or 60 seconds does), then the audio goes out as one `speech.transcribe` and the answer comes back as `speech.transcript`.
+- **Provider voices** split `say` into sentences, send each as `speech.synthesize`, and play the returned PCM16 through the same echo-cancelled voice engine as system speech, so echo cancellation and the level bars cover them too.
+- **Live engines** stream microphone PCM16 straight to the core as `user.audio` (24 kHz for OpenAI Realtime, 16 kHz for Gemini Live); local speech recognition stays off. Their `audio` events play through the voice engine, and a live engine's `say` caption is never read aloud a second time. When the core goes back to listening, queued audio stops at once.
+- **Screen frames** are optional in Settings › Voice, off by default, and only for Gemini Live: at most one frame a second, 1,024 pixels on the longest side and 512 KiB of JPEG, downscaled from the main display. Screen content is untrusted and never logged.
 
 The mic uses Apple's voice processing (echo cancellation), so Flash never hears itself and you can talk over it.
 

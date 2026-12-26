@@ -86,6 +86,11 @@ public final class AppCoordinator {
     @ObservationIgnored private var turnStartedAt: ContinuousClock.Instant?
     @ObservationIgnored private var settingsGeneration = 0
     @ObservationIgnored private var routeTitle = ""
+    @ObservationIgnored private var brainKind: BrainKind?
+    @ObservationIgnored private var speechRouter: CoreSpeechRouter?
+    @ObservationIgnored private let frameSource: (any LiveFrameCapturing)?
+    @ObservationIgnored private var frameTask: Task<Void, Never>?
+    @ObservationIgnored private var frameFailures = 0
 
     public convenience init() {
         let overlay = OverlayPresenter()
@@ -104,7 +109,8 @@ public final class AppCoordinator {
             tools: tools,
             brain: BrainSettings(),
             permissions: SystemPermissionService(),
-            coreFactory: { handler in CoreClient { event in handler(event) } }
+            coreFactory: { handler in CoreClient { event in handler(event) } },
+            frameSource: SystemLiveFrameSource()
         )
     }
 
@@ -122,7 +128,8 @@ public final class AppCoordinator {
         coreFactory: @escaping CoreClientFactory,
         reduceMotion: @escaping @MainActor () -> Bool = {
             NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        }
+        },
+        frameSource: (any LiveFrameCapturing)? = nil
     ) {
         self.notch = notch
         self.overlay = overlay
@@ -133,6 +140,7 @@ public final class AppCoordinator {
         self.tools = tools
         self.brain = brain
         self.permissions = permissions
+        self.frameSource = frameSource
         self.coreVersion = CoreClient.version
         FlashLog.app.info(
             "launch core=\(CoreClient.version, privacy: .public) protocol=\(CoreProtocol.version, privacy: .public)"
@@ -143,6 +151,22 @@ public final class AppCoordinator {
         }
         let core = coreFactory(handler)
         self.core = core
+        let router = CoreSpeechRouter(
+            sendTranscribe: { [weak self] id, pcm16, rate, language in
+                self?.core?.speechTranscribe(id: id, pcm16: pcm16, rate: rate, language: language) ?? false
+            },
+            sendSynthesize: { [weak self] id, text, voice in
+                self?.core?.speechSynthesize(id: id, text: text, voice: voice) ?? false
+            }
+        )
+        self.speechRouter = router
+        (voice as? any SpeechRoutingHost)?.speechRouter = router
+        if let live = voice as? any LiveAudioVoiceIO {
+            live.onAudioChunk = { [weak self] data, rate in
+                guard let self, self.isSessionOpen, self.state != .idle else { return }
+                self.core?.userAudio(pcm16: data, rate: rate)
+            }
+        }
         wireHandlers()
         core.hello(tools: tools.names)
         sendConfig()
@@ -189,9 +213,12 @@ public final class AppCoordinator {
         core?.sessionStop(reason)
     }
 
-    /// Call after Settings changes the brain or a behaviour setting.
+    /// Call after Settings changes the brain, voice or a behaviour setting.
     public func configChanged() {
         sendConfig()
+        if isSessionOpen, state != .idle {
+            startLiveFramesIfNeeded()
+        }
     }
 
     /// Plays the notch's first-launch reveal once, while no session is running.
@@ -226,7 +253,7 @@ public final class AppCoordinator {
                 }
                 permissionsReady = true
                 if state == .listening, !isMuted {
-                    voice.start()
+                    startVoiceListening()
                 }
                 return
             case .request(let kind):
@@ -290,6 +317,9 @@ public final class AppCoordinator {
             if failure.isPermission {
                 requestSettings(.permissions)
             }
+        case .cloudSpeechFailed(let failure):
+            FlashLog.speech.error("provider speech failed code=\(failure.code, privacy: .public)")
+            showNotice(failure.notice)
         }
     }
 
@@ -391,18 +421,111 @@ public final class AppCoordinator {
             voice.stop()
             notch.voiceLevel = nil
         } else if state != .idle, permissionsReady {
+            startVoiceListening()
+        }
+    }
+
+    /// Live engines stream microphone audio to the core instead of running
+    /// local speech recognition; text engines use Voice's normal start.
+    private func startVoiceListening() {
+        if let kind = brainKind, let rate = LiveMediaPolicy.microphoneRate(for: kind),
+           let live = voice as? any LiveAudioVoiceIO {
+            live.startLive(rate: rate)
+            startLiveFramesIfNeeded()
+        } else {
             voice.start()
         }
     }
 
+    private var isLiveEngine: Bool {
+        LiveMediaPolicy.isLive(brainKind)
+    }
+
     private func sendConfig() {
         let current = brain.currentBrain()
-        core?.config(brain: current, settings: brain.currentSettings())
+        brainKind = current?.kind
+        core?.config(brain: current, settings: brain.currentSettings(), speech: speechConfig())
         routeTitle = current.map { BrainKindLabels.title(for: $0.kind) } ?? ""
         notch.route = routeTitle
     }
 
+    /// The cloud speech providers from Settings › Voice (docs/protocol.md ›
+    /// Speech). Keys come from the Keychain and travel only in `config`; the
+    /// core keeps them in memory. On-device speech and system voices send none.
+    private func speechConfig() -> SpeechConfigMessage? {
+        let selection = SpeechSelection.resolve(
+            speechToText: SettingsKeys.speechToText.read(),
+            voiceSource: SettingsKeys.voiceSource.read(),
+            cloudBaseURL: SettingsKeys.speechCloudBaseURL.read(),
+            cloudModel: SettingsKeys.speechCloudModel.read(),
+            cloudKey: try? Keychain.read(for: SpeechSecrets.transcribe),
+            providerBaseURL: SettingsKeys.providerVoiceBaseURL.read(),
+            providerModel: SettingsKeys.providerVoiceModel.read(),
+            providerVoice: SettingsKeys.providerVoice.read(),
+            providerKey: try? Keychain.read(for: SpeechSecrets.synthesize)
+        )
+        guard selection.transcribe != nil || selection.synthesize != nil else { return nil }
+        func message(_ choice: SpeechProviderChoice) -> SpeechProviderMessage {
+            SpeechProviderMessage(
+                kind: .openaiCompatible,
+                baseURL: choice.baseURL,
+                model: choice.model,
+                voice: choice.voice,
+                apiKey: choice.apiKey
+            )
+        }
+        return SpeechConfigMessage(
+            transcribe: selection.transcribe.map(message),
+            synthesize: selection.synthesize.map(message)
+        )
+    }
+
+    /// Gemini Live's optional low-rate screen feed (docs/protocol.md › Screen
+    /// frames for live engines): at most one frame a second while the session
+    /// is open. Screen content is untrusted and never logged.
+    private func startLiveFramesIfNeeded() {
+        frameTask?.cancel()
+        frameTask = nil
+        frameFailures = 0
+        guard LiveMediaPolicy.sendsScreenFrames(
+            kind: brainKind,
+            enabled: SettingsKeys.liveScreenFrames.read()
+        ), let frameSource else { return }
+        frameTask = Task { [weak self] in
+            var feed = LiveScreenFeed()
+            while !Task.isCancelled {
+                guard let self, self.isSessionOpen, self.state != .idle,
+                      LiveMediaPolicy.sendsScreenFrames(
+                          kind: self.brainKind,
+                          enabled: SettingsKeys.liveScreenFrames.read()
+                      )
+                else { return }
+                let now = Date.timeIntervalSinceReferenceDate
+                if feed.shouldSend(at: now), self.permissions.current().screenRecording.isGranted {
+                    do {
+                        if let frame = try await frameSource.captureFrame(), frame.isWithinLimits {
+                            self.core?.userFrame(jpeg: frame.jpeg, width: frame.width, height: frame.height)
+                            feed.markSent(at: Date.timeIntervalSinceReferenceDate)
+                        }
+                    } catch {
+                        self.frameFailures += 1
+                        if self.frameFailures == 1 {
+                            FlashLog.voice.error("live frame failed code=capture")
+                        }
+                    }
+                }
+                try? await Task.sleep(for: .milliseconds(250))
+            }
+        }
+    }
+
+    private func stopLiveFrames() {
+        frameTask?.cancel()
+        frameTask = nil
+    }
+
     private func endOfSession() {
+        stopLiveFrames()
         overlay.hide()
         notch.voiceLevel = nil
         FlashTools.cleanUpTemporaryFiles()
@@ -445,12 +568,17 @@ public final class AppCoordinator {
                 clearTurn()
             }
             updateVoiceLevel(clearing: true)
+            // A live engine that goes back to listening has stopped its
+            // spoken answer: cut the queued audio straight away.
+            if isLiveEngine, previous == .speaking, newState == .listening {
+                voice.interrupt()
+            }
             switch newState {
             case .listening:
                 if isMuted {
                     voice.stop()
                 } else if permissionsReady {
-                    voice.start()
+                    startVoiceListening()
                 }
             case .idle:
                 endPermissionCheck()
@@ -501,19 +629,28 @@ public final class AppCoordinator {
             if !text.isEmpty {
                 answer += text
                 notch.answer = answer
-                if SettingsKeys.speakAnswers.read(), SettingsKeys.answerWith.read() != .screen {
+                // Live engines speak with their own `audio` events, so a
+                // caption in `say` is never read aloud a second time.
+                if !isLiveEngine,
+                   SettingsKeys.speakAnswers.read(),
+                   SettingsKeys.answerWith.read() != .screen {
                     voice.speak(text)
                 }
             }
-            if done {
+            if done, !isLiveEngine {
                 voice.finishSpeaking()
             }
-        case .audio:
-            // P2.1: live engines play PCM audio through Voice.
+        case .audio(let pcm16, let rate):
+            // Live engine speech plays through the same echo-cancelled voice
+            // engine as answers, so the barge-in detector doesn't hear it.
+            (voice as? any LiveAudioVoiceIO)?.playAudio(pcm16, rate: rate)
+        case .brainModels:
+            // Answers to the caller that asked (Settings' model probe).
             break
-        case .brainModels, .speechTranscript, .speechAudio:
-            // Answers to the caller that asked (Settings, Voice; P2.8).
-            break
+        case .speechTranscript(let id, let ok, let text, let error):
+            speechRouter?.resolveTranscript(id: id, ok: ok, text: text, error: error)
+        case .speechAudio(let id, let ok, let pcm16, let rate, let error):
+            speechRouter?.resolveAudio(id: id, ok: ok, pcm16: pcm16, rate: rate, error: error)
         case .confirm(let id, let text, let target):
             Task { [weak self] in
                 guard let self else { return }
