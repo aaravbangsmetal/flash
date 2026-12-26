@@ -24,6 +24,8 @@ public final class VoiceController: NSObject, InterruptibleVoiceIO, SpeechRoutin
     public var onInterrupt: (() -> Void)?
     public var onLevels: ((VoiceLevels) -> Void)?
     public var onStatus: ((VoiceStatus) -> Void)?
+    public var onSpeakingChanged: ((Bool) -> Void)?
+    public var isSpeaking: Bool { speechActive }
     /// Cloud speech requests (`speech.transcribe`, `speech.synthesize`). nil
     /// falls back to on-device speech and system voices.
     public weak var speechRouter: (any SpeechRouting)?
@@ -49,6 +51,7 @@ public final class VoiceController: NSObject, InterruptibleVoiceIO, SpeechRoutin
     private var playbackEpoch = 0
     private var speechPath: SpeechPath?
     private var speechStartedAt: ContinuousClock.Instant?
+    private var reportedSpeaking = false
     private let renderer: SpeechRenderer?
 
     // Provider voice: sentences waiting for `speech.synthesize`, one in flight
@@ -449,7 +452,12 @@ public final class VoiceController: NSObject, InterruptibleVoiceIO, SpeechRoutin
 
     /// Called whenever speech may have started or finished.
     private func speechDidChange() {
-        guard !speechActive else { return }
+        let active = speechActive
+        if active != reportedSpeaking {
+            reportedSpeaking = active
+            onSpeakingChanged?(active)
+        }
+        guard !active else { return }
         if let start = speechStartedAt {
             FlashLog.speech.info("speech finished ms=\(FlashLog.milliseconds(since: start), privacy: .public)")
         }
@@ -980,6 +988,9 @@ public final class VoiceController: NSObject, InterruptibleVoiceIO, SpeechRoutin
         let startTime = audioTime - Double(levels.count) * frameDuration
         for (index, level) in levels.enumerated() {
             let time = startTime + Double(index + 1) * frameDuration
+            // A live engine's provider VAD owns turn detection and barge-in;
+            // the local detector would also hear its own echo.
+            if case .live = mode { continue }
             if bargeIn.process(
                 level: level,
                 isSpeaking: speechActive,
@@ -987,10 +998,8 @@ public final class VoiceController: NSObject, InterruptibleVoiceIO, SpeechRoutin
             ) {
                 handleBargeIn()
             }
-            // A live engine's core owns turn detection; cloud transcription
-            // pauses outside its own silence detector and while a request is
-            // in flight.
-            if case .live = mode { continue }
+            // Cloud transcription pauses outside its own silence detector and
+            // while a request is in flight.
             if mode == .cloud, cloudTranscribing { continue }
             if let event = activity.process(level: level, frameDuration: frameDuration) {
                 switch event {

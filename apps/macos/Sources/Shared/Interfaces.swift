@@ -217,7 +217,8 @@ public final class ToolRegistry {
         guard let handler = handlers[name] else {
             return ToolResult(ok: false, error: "unknown_tool")
         }
-        return await handler.run(args: args)
+        let clean = JSONValue.object(args).strippingNulls().objectValue ?? args
+        return await handler.run(args: clean)
     }
 }
 

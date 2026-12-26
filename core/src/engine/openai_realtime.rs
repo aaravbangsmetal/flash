@@ -279,6 +279,17 @@ impl LiveProtocol for OpenAiProtocol {
                 self.cancel_unnamed = false;
                 self.calls.clear();
             }
+            // Captions for the spoken answer, so the notch shows its text.
+            "response.output_audio_transcript.delta" | "response.audio_transcript.delta" => {
+                if self.is_cancelled(&value) {
+                    return out;
+                }
+                if let Some(delta) = value.get("delta").and_then(Value::as_str)
+                    && !delta.is_empty()
+                {
+                    out.push(EngineEvent::TextDelta(delta.to_owned()));
+                }
+            }
             // GA name, plus the earlier preview alias.
             "response.output_audio.delta" | "response.audio.delta" => {
                 if self.is_cancelled(&value) {

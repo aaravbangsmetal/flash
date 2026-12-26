@@ -10,7 +10,7 @@ A session is one conversation. Flash only listens or acts during one.
 |---|---|
 | **Tap ⌃⌥** (press both, release both, no other key) | A session starts. The notch opens, the mic turns on, and Flash's cursor appears next to yours. |
 | **Talk** | Your words appear in the notch as you speak. When you pause, Flash takes its turn. |
-| **Type** | Typing while the notch is open goes to Flash instead of the app: your words appear in the notch, and Return sends them as your turn. |
+| **Type** | Choose **Type to Flash** from the menu bar while a session is open. Typing then goes to Flash instead of the app: your words appear in the notch, and Return sends them as your turn and returns the keyboard to the app. Otherwise typing always goes to the app you are using. |
 | **Talk while Flash is talking** | Flash stops speaking straight away and listens. Its current step finishes, and steps that haven't started yet are dropped. |
 | **Esc, then Esc again within 0.5 s** | Everything stops: speech, the current step, the model's request and the mic. The notch closes. |
 | **5 minutes without speech** (configurable, or off) | The session ends as if you pressed Esc twice. |

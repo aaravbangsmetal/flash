@@ -56,6 +56,7 @@ public final class AppCoordinator {
     public private(set) var answer = ""
     public private(set) var isMuted = false
     public private(set) var isSessionOpen = false
+    public private(set) var isTypingToFlash = false
     public private(set) var lastErrorCode: ErrorCode?
     public private(set) var settingsRequest: SettingsRequest?
 
@@ -99,6 +100,10 @@ public final class AppCoordinator {
     /// acting ends or the session stops.
     @ObservationIgnored private var takeoverToolRequested = false
     @ObservationIgnored private var isMonitoringTakeover = false
+    @ObservationIgnored private var screenCaptureRequested = false
+    /// A live engine reports `listening` as soon as its response ends, while
+    /// its audio is still playing. Hold that state until the voice finishes.
+    @ObservationIgnored private var deferredListening = false
 
     public convenience init() {
         let overlay = OverlayPresenter()
@@ -208,7 +213,6 @@ public final class AppCoordinator {
         FlashLog.session.info("session start generation=\(self.sessionGeneration, privacy: .public)")
         sessionKeys.sessionDidStart()
         core?.sessionStart()
-        typedInput?.start()
         showCursor()
         updateTakeoverMonitoring()
         permissionTask?.cancel()
@@ -216,6 +220,21 @@ public final class AppCoordinator {
         permissionTask = Task { [weak self] in
             await self?.preparePermissions(generation: generation)
         }
+    }
+
+    /// Starts the optional global keyboard capture. Typing stays in the
+    /// frontmost app during a normal session; the user explicitly asks for
+    /// this from the menu bar, and Return hands the keyboard back.
+    public func beginTypedInput() {
+        guard isSessionOpen, !isTypingToFlash else { return }
+        isTypingToFlash = true
+        typedInput?.start()
+    }
+
+    public func stopTypedInput() {
+        guard isTypingToFlash else { return }
+        isTypingToFlash = false
+        typedInput?.stop()
     }
 
     public func stopSession(_ reason: StopReason) {
@@ -227,6 +246,8 @@ public final class AppCoordinator {
         isMuted = false
         sessionKeys.sessionDidStop()
         typedInput?.stop()
+        isTypingToFlash = false
+        deferredListening = false
         voice.stop()
         voice.interrupt()
         endOfSession()
@@ -273,6 +294,13 @@ public final class AppCoordinator {
                     clearNotice()
                 }
                 permissionsReady = true
+                if !screenCaptureRequested {
+                    screenCaptureRequested = true
+                    if !permissions.current().screenRecording.isGranted {
+                        await permissions.request(.screenRecording)
+                    }
+                    guard !Task.isCancelled, generation == sessionGeneration else { return }
+                }
                 if state == .listening, !isMuted {
                     startVoiceListening()
                 }
@@ -376,7 +404,16 @@ public final class AppCoordinator {
         }
         typedInput?.onFinal = { [weak self] text in
             guard let self, self.isSessionOpen else { return }
+            self.typedInput?.stop()
+            self.isTypingToFlash = false
             self.sendFinal(text, source: "typed")
+        }
+        voice.onSpeakingChanged = { [weak self] speaking in
+            guard let self, !speaking, self.deferredListening,
+                  self.isSessionOpen, self.state == .speaking
+            else { return }
+            self.deferredListening = false
+            self.applyState(.listening)
         }
         voice.onInterrupt = { [weak self] in
             guard let self, self.state != .idle else { return }
@@ -595,6 +632,56 @@ public final class AppCoordinator {
         settingsRequest = SettingsRequest(section: section, generation: settingsGeneration)
     }
 
+    private func applyState(_ newState: SessionState) {
+        let previous = state
+        state = newState
+        if newState != .listening {
+            deferredListening = false
+        }
+        if previous != newState {
+            logState(from: previous, to: newState)
+        }
+        if let line = announcements.stateChanged(to: newState) {
+            announce(line)
+        }
+        if notice != nil, newState != .listening {
+            notice = nil
+        }
+        if notice == nil {
+            notch.state = newState
+        }
+        if newState == .thinking || (previous == .listening && newState == .acting) {
+            clearTurn()
+        }
+        updateVoiceLevel(clearing: true)
+        switch newState {
+        case .listening:
+            if isMuted {
+                voice.stop()
+            } else if permissionsReady {
+                startVoiceListening()
+            }
+        case .idle:
+            endPermissionCheck()
+            isSessionOpen = false
+            notice = nil
+            isMuted = false
+            clearTurn()
+            sessionKeys.sessionDidStop()
+            typedInput?.stop()
+            isTypingToFlash = false
+            voice.stop()
+            voice.interrupt()
+            endOfSession()
+        case .thinking, .acting, .speaking:
+            break
+        }
+        if newState != .acting {
+            takeoverToolRequested = false
+        }
+        updateTakeoverMonitoring()
+    }
+
     private func handle(_ event: CoreEvent) {
         switch event {
         case .hello(let protocolVersion, let version):
@@ -607,59 +694,13 @@ public final class AppCoordinator {
                 )
             }
         case .state(let newState):
-            let previous = state
-            state = newState
-            if previous != newState {
-                logState(from: previous, to: newState)
+            // A live engine finishes its response before the queued PCM has
+            // played. Keep the speaking card up until the voice really ends.
+            if newState == .listening, isLiveEngine, state == .speaking, voice.isSpeaking {
+                deferredListening = true
+                return
             }
-            if let line = announcements.stateChanged(to: newState) {
-                announce(line)
-            }
-            // A notice holds the card while the core waits for the user; any
-            // other state means the session has moved on.
-            if notice != nil, newState != .listening {
-                notice = nil
-            }
-            if notice == nil {
-                notch.state = newState
-            }
-            // A new turn drops the previous card content. `user.final` clears it
-            // in the voice handler; these transitions cover turns that did not
-            // arrive through voice.
-            if newState == .thinking || (previous == .listening && newState == .acting) {
-                clearTurn()
-            }
-            updateVoiceLevel(clearing: true)
-            // A live engine that goes back to listening has stopped its
-            // spoken answer: cut the queued audio straight away.
-            if isLiveEngine, previous == .speaking, newState == .listening {
-                voice.interrupt()
-            }
-            switch newState {
-            case .listening:
-                if isMuted {
-                    voice.stop()
-                } else if permissionsReady {
-                    startVoiceListening()
-                }
-            case .idle:
-                endPermissionCheck()
-                isSessionOpen = false
-                notice = nil
-                isMuted = false
-                clearTurn()
-                sessionKeys.sessionDidStop()
-                typedInput?.stop()
-                voice.stop()
-                voice.interrupt()
-                endOfSession()
-            case .thinking, .acting, .speaking:
-                break
-            }
-            if newState != .acting {
-                takeoverToolRequested = false
-            }
-            updateTakeoverMonitoring()
+            applyState(newState)
         case .step(let id, let label, let status):
             if let index = steps.firstIndex(where: { $0.id == id }) {
                 steps[index].label = label

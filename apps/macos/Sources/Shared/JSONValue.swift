@@ -86,6 +86,23 @@ public enum JSONValue: Sendable, Equatable, Codable {
         return object[key]
     }
 
+    /// Removes null-valued object keys recursively. Models often include an
+    /// unused optional argument as `null`; tools treat a missing key as absent
+    /// and must see the same thing.
+    public func strippingNulls() -> JSONValue {
+        switch self {
+        case .object(let object):
+            return .object(object.compactMapValues { value in
+                if case .null = value { return nil }
+                return value.strippingNulls()
+            })
+        case .array(let array):
+            return .array(array.map { $0.strippingNulls() })
+        default:
+            return self
+        }
+    }
+
     /// Builds a value from anything `JSONSerialization` produces.
     public init(any value: Any) {
         switch value {

@@ -318,7 +318,8 @@ mod tests {
 
     #[tokio::test]
     async fn realtime_models_keep_only_realtime_models() {
-        let body = r#"{"data":[{"id":"gpt-4o"},{"id":"gpt-realtime"},{"id":"gpt-4o-realtime-preview"}]}"#;
+        let body =
+            r#"{"data":[{"id":"gpt-4o"},{"id":"gpt-realtime"},{"id":"gpt-4o-realtime-preview"}]}"#;
         let transport = FakeTransport::new(vec![(200, body.into())]);
         let ids = fetch_models_with(
             &config(BrainKind::OpenaiRealtime, "https://provider.test/v1"),

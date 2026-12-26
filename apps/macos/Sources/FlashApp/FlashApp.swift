@@ -34,6 +34,14 @@ struct FlashApp: App {
                 coordinator.stopSession(.menu)
             }
             .disabled(!coordinator.isSessionOpen)
+            Button(coordinator.isTypingToFlash ? "Stop Typing to Flash" : "Type to Flash") {
+                if coordinator.isTypingToFlash {
+                    coordinator.stopTypedInput()
+                } else {
+                    coordinator.beginTypedInput()
+                }
+            }
+            .disabled(!coordinator.isSessionOpen)
             Divider()
             SettingsMenuButton()
             Divider()

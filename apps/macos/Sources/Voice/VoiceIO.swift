@@ -13,6 +13,10 @@ public protocol InterruptibleVoiceIO: VoiceIO {
     var onLevels: ((VoiceLevels) -> Void)? { get set }
     /// Where listening has got to: preparing speech assets, live, or failed.
     var onStatus: ((VoiceStatus) -> Void)? { get set }
+    /// True while any answer audio (system or live-engine) is still playing.
+    var isSpeaking: Bool { get }
+    /// Fires when an answer starts or finishes playing.
+    var onSpeakingChanged: ((Bool) -> Void)? { get set }
     func finishSpeaking()
 }
 

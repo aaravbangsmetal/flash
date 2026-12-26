@@ -15,10 +15,10 @@ private func presentSettings(_ open: @escaping @MainActor () -> Void) {
     open()
     Task { @MainActor in
         // SwiftUI creates or orders the Settings window asynchronously.
-        try? await Task.sleep(for: .milliseconds(150))
+        try? await Task.sleep(for: .milliseconds(200))
         app.activate()
         for window in app.windows
-        where window.identifier?.rawValue == SettingsWindowAccessor.identifier {
+        where window.isVisible && window.canBecomeMain && !(window is NSPanel) {
             window.orderFrontRegardless()
             window.makeKey()
         }
