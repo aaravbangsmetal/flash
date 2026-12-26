@@ -8,20 +8,24 @@
 //! and continue after tool results.
 
 pub mod anthropic;
+pub mod cloud;
+pub mod codex;
 mod config;
+pub mod gemini;
 pub mod gemini_live;
 pub mod http;
 pub mod live;
 pub mod models;
 pub mod openai_compatible;
 pub mod openai_realtime;
+pub mod speech;
 pub mod sse;
 pub mod stream;
 pub mod ws;
 
 use crate::catalog::ToolSpec;
 use crate::prompt::TurnContext;
-use crate::protocol::{BrainConfig, BrainKind, ErrorCode, ToolCall};
+use crate::protocol::{BrainConfig, BrainKind, ErrorCode, StepStatus, ToolCall};
 use serde_json::Value;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
@@ -62,6 +66,13 @@ pub enum EngineEvent {
     /// A complete tool call. The core may send the next one before the model
     /// has finished writing.
     ToolCall(ToolCall),
+    /// A step the engine ran itself, such as a Codex command or file change.
+    /// It is shown in the notch and never dispatched to the shell as a tool.
+    Step {
+        id: String,
+        label: String,
+        status: StepStatus,
+    },
     /// The reply is complete and no more events follow for this turn.
     Finished,
     /// The request failed. `message` is safe for logs: no user content.
@@ -124,6 +135,12 @@ pub fn is_live(kind: BrainKind) -> bool {
     matches!(kind, BrainKind::OpenaiRealtime | BrainKind::GeminiLive)
 }
 
+/// Routes whose process stays alive between turns and sessions. Codex is
+/// started when its config arrives and kept warm until the route is dropped.
+pub fn keeps_warm(kind: BrainKind) -> bool {
+    matches!(kind, BrainKind::Codex)
+}
+
 /// Builds the engine for a brain config. The caller then calls
 /// [`Engine::start`] with the config and the tool list.
 ///
@@ -144,12 +161,13 @@ pub fn build(_config: &BrainConfig, _tools: &[ToolSpec]) -> Result<Box<dyn Engin
     match _config.kind {
         BrainKind::OpenaiCompatible => Ok(Box::new(openai_compatible::OpenAiCompatible::new())),
         BrainKind::Anthropic => Ok(Box::new(anthropic::Anthropic::new())),
+        BrainKind::Gemini => Ok(Box::new(gemini::Gemini::new())),
+        BrainKind::Codex => Ok(Box::new(codex::Codex::new())),
         BrainKind::OpenaiRealtime => Ok(Box::new(openai_realtime::OpenAiRealtime::new())),
         BrainKind::GeminiLive => Ok(Box::new(gemini_live::GeminiLive::new())),
-        other => Err(EngineError::new(
-            ErrorCode::BrainFailed,
-            format!("{} is not available in this build", other.as_str()),
-        )),
+        BrainKind::Bedrock => Ok(Box::new(cloud::Bedrock::new())),
+        BrainKind::Vertex => Ok(Box::new(cloud::Vertex::new())),
+        BrainKind::AzureOpenai => Ok(Box::new(cloud::AzureOpenAi::new())),
     }
 }
 
@@ -359,15 +377,31 @@ mod tests {
     }
 
     #[test]
-    fn build_rejects_routes_that_are_not_wired_yet() {
-        let result = build(&config(BrainKind::Gemini), &[]);
+    fn build_wires_every_route_and_validates_cloud_configs() {
+        let gemini = build(&config(BrainKind::Gemini), &[]).expect("gemini engine");
+        assert!(!gemini.takes_audio());
+        let missing_key = config(BrainKind::Gemini);
+        let mut engine = build(&missing_key, &[]).expect("gemini");
         assert!(matches!(
-            result,
+            engine.start(&missing_key, &[]),
             Err(EngineError {
                 code: ErrorCode::BrainFailed,
                 ..
             })
         ));
+        for kind in [
+            BrainKind::Bedrock,
+            BrainKind::Vertex,
+            BrainKind::AzureOpenai,
+        ] {
+            let cfg = config(kind);
+            let mut engine = build(&cfg, &[]).expect("cloud route");
+            assert!(!engine.takes_audio());
+            assert!(engine.start(&cfg, &[]).is_err());
+        }
+        assert!(keeps_warm(BrainKind::Codex));
+        assert!(!keeps_warm(BrainKind::Gemini));
+        assert!(build(&config(BrainKind::Codex), &[]).is_ok());
     }
 
     #[test]

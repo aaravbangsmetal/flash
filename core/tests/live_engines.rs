@@ -1026,7 +1026,7 @@ fn openai_realtime_tools_go_through_the_safety_gate() {
 
     peer.push_lines(OPENAI_FOLLOW_UP);
     let events = pump_until(&mut session, |events| {
-        !audios(events).is_empty() && states(events).contains(&SessionState::Listening)
+        !audios(events).is_empty() && states(events).last() == Some(&SessionState::Listening)
     });
     assert_eq!(
         audios(&events),
